@@ -18,13 +18,6 @@ pip install --no-build-isolation -e ".[dev]"
 
 Copy `.env.example` to `.env` and customize `ASSISTANT_DATA_DIR` if you want data stored on another drive. Note: protected OS directories (e.g., `C:\Windows`, `C:\Program Files`, `/etc`, `/usr`) and drive roots are blocked by validation for safety.
 
-### Optional Docker Setup
-For portable containerized execution with persistent local data:
-```powershell
-docker build -t local-desktop-assistant:m1 .
-docker run --rm -v "${PWD}\data:/app/data" local-desktop-assistant:m1
-```
-
 ## Configuration Precedence (Highest to Lowest)
 1. Per-run overrides (`run_overrides`)
 2. CLI flags (`--data-dir`, etc.)

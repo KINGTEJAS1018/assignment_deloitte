@@ -24,7 +24,7 @@ Establish the foundational Python package for the Local Desktop Assistant (`src/
 - **Seed data & scope alignment:** Guided by `seed_data_info.pdf` (Meera Iyer / Lumora Systems / `Asia/Kolkata` / March 2026, mixed-script snippets, fake keys) and strictly SQLite-only with Tasks modeled as action items (not arbitrary shell runners).
 
 ## 5. Definition of Done
-- Fresh environment (local `.venv` or `Dockerfile`) can install from `pyproject.toml` and run `pytest` offline with zero network/LLM calls.
+- Fresh environment (local `.venv`) can install from `pyproject.toml` and run `pytest` offline with zero network/LLM calls.
 - Config typos and protected OS `data_dir` paths raise clear, actionable errors.
 - `data_dir` can be relocated cleanly with zero hardcoded paths.
 - Runtime reload succeeds for safe fields and rejects unsafe fields clearly.

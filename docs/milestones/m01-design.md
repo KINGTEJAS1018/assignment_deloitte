@@ -14,8 +14,6 @@
    - `SecretScrubber` masks both registered `SecretStr` values and common token/key regexes before anything reaches console logs, `assistant.jsonl`, or per-run observability files.
    - Both JSONL logs and observability events/summaries record ISO-8601 UTC timestamps (`timestamp` / `started_at` / `finished_at`) alongside numeric UNIX epoch floats (`timestamp_unix` / `started_at_unix` / `finished_at_unix`).
    - `ObservabilitySystem` writes zero-external-dependency JSONL/JSON records grouped by `<data_dir>/observability/<YYYY-MM-DD>/<run_id>/` with `latest_run.txt` for easy discovery. In M3 (FastAPI), `asgi-correlation-id` will pass request correlation IDs directly into `start_run(run_id=...)`.
-5. **Portable Packaging (`Dockerfile` & `.dockerignore`):**
-   - Added a slim non-root `Dockerfile` mounting `/app/data` as a volume alongside the primary `.venv` workflow so setup stays reproducible across machines without altering offline testability.
 
 ## Deviations / Notes
 - Used Python stdlib `argparse` in `src/assistant/cli.py` for M1 to keep the initial dependency footprint minimal (`pydantic`, `pydantic-settings`, `tzdata`, `pytest`); will expand with full operational commands in M10.
