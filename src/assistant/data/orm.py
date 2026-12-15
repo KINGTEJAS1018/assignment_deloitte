@@ -59,6 +59,9 @@ class EventRow(Base):
     timezone: Mapped[str] = mapped_column(String(100), default="UTC", nullable=False)
     start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    recurrence_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    exdates_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    overrides_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     project_ref: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -173,3 +176,31 @@ class RecordHistoryRow(Base):
     snapshot_json: Mapped[str] = mapped_column(Text, nullable=False)
     changed_by: Mapped[str] = mapped_column(String(128), default="system", nullable=False)
     changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class IdempotencyRecordRow(Base):
+    """Persisted idempotency cache so retried writes never execute twice."""
+
+    __tablename__ = "idempotency_records"
+
+    key: Mapped[str] = mapped_column(String(200), primary_key=True)
+    method: Mapped[str] = mapped_column(String(16), nullable=False)
+    path: Mapped[str] = mapped_column(String(500), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    status_code: Mapped[int] = mapped_column(Integer, nullable=False)
+    response_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class HookDeliveryRow(Base):
+    """Audit log of event hook notifications sent to local scripts/callbacks."""
+
+    __tablename__ = "hook_deliveries"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    hook_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    detail: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    delivered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

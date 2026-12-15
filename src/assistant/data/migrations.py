@@ -231,10 +231,62 @@ def _downgrade_0003_note_summary_backfill(conn: Connection) -> None:
         conn.execute(text("ALTER TABLE notes DROP COLUMN summary"))
 
 
+def _upgrade_0004_m03_service_tables(conn: Connection) -> None:
+    """Add recurrence columns to events plus idempotency_records and hook_deliveries tables."""
+    cols = {row[1] for row in conn.execute(text("PRAGMA table_info(events)")).fetchall()}
+    if "recurrence_json" not in cols:
+        conn.execute(text("ALTER TABLE events ADD COLUMN recurrence_json TEXT"))
+    if "exdates_json" not in cols:
+        conn.execute(text("ALTER TABLE events ADD COLUMN exdates_json TEXT NOT NULL DEFAULT '[]'"))
+    if "overrides_json" not in cols:
+        conn.execute(text("ALTER TABLE events ADD COLUMN overrides_json TEXT NOT NULL DEFAULT '{}'"))
+
+    conn.execute(
+        text(
+            """
+            CREATE TABLE IF NOT EXISTS idempotency_records (
+                key VARCHAR(200) PRIMARY KEY,
+                method VARCHAR(16) NOT NULL,
+                path VARCHAR(500) NOT NULL,
+                request_hash VARCHAR(128) NOT NULL,
+                status_code INTEGER NOT NULL,
+                response_json TEXT NOT NULL,
+                created_at DATETIME NOT NULL
+            )
+            """
+        )
+    )
+    conn.execute(
+        text(
+            """
+            CREATE TABLE IF NOT EXISTS hook_deliveries (
+                id VARCHAR(64) PRIMARY KEY,
+                hook_name VARCHAR(128) NOT NULL,
+                event_type VARCHAR(128) NOT NULL,
+                payload_json TEXT NOT NULL,
+                status VARCHAR(32) NOT NULL,
+                detail TEXT NOT NULL DEFAULT '',
+                delivered_at DATETIME NOT NULL
+            )
+            """
+        )
+    )
+
+
+def _downgrade_0004_m03_service_tables(conn: Connection) -> None:
+    conn.execute(text("DROP TABLE IF EXISTS hook_deliveries"))
+    conn.execute(text("DROP TABLE IF EXISTS idempotency_records"))
+    cols = {row[1] for row in conn.execute(text("PRAGMA table_info(events)")).fetchall()}
+    for col in ("overrides_json", "exdates_json", "recurrence_json"):
+        if col in cols:
+            conn.execute(text(f"ALTER TABLE events DROP COLUMN {col}"))
+
+
 MIGRATIONS: list[Migration] = [
     Migration(1, "0001_initial_schema", _upgrade_0001_initial, _downgrade_0001_initial),
     Migration(2, "0002_add_retention_and_soft_delete_indexes", _upgrade_0002_indexes, _downgrade_0002_indexes),
     Migration(3, "0003_add_note_summary_with_data_backfill", _upgrade_0003_note_summary_backfill, _downgrade_0003_note_summary_backfill),
+    Migration(4, "0004_m03_service_tables", _upgrade_0004_m03_service_tables, _downgrade_0004_m03_service_tables),
 ]
 
 

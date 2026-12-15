@@ -135,14 +135,26 @@ class Task(DomainModel):
         return value
 
 
+class RecurrenceRule(BaseModel):
+    """Simple recurring schedule rule expanded in the event's IANA timezone."""
+
+    freq: str = Field(pattern="^(daily|weekly|monthly)$")
+    interval: int = Field(default=1, ge=1, le=365)
+    count: int | None = Field(default=None, ge=1, le=1000)
+    until: datetime | None = None
+
+
 class CalendarEvent(DomainModel):
-    """Timezone-aware calendar event supporting midnight-crossing spans."""
+    """Timezone-aware calendar event supporting midnight-crossing spans and recurrence."""
 
     title: str = Field(min_length=1, max_length=500)
     description: str = ""
     timezone: str = "UTC"
     start_at: datetime
     end_at: datetime
+    recurrence: RecurrenceRule | None = None
+    exdates: list[str] = Field(default_factory=list)
+    overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
     @field_validator("timezone")
     @classmethod

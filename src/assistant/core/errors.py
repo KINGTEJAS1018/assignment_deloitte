@@ -80,3 +80,43 @@ class MergeConflictError(AssistantError):
             code="merge_conflict",
             details={"entity_type": entity_type, "entity_id": entity_id, "fields": fields},
         )
+
+
+class AccessDeniedError(AssistantError):
+    """Raised when an operation attempts to cross an allowed workspace or auth boundary."""
+
+    def __init__(self, message: str, *, details: dict[str, Any] | None = None) -> None:
+        super().__init__(message, code="access_denied", details=details)
+
+
+class IdempotencyConflictError(AssistantError):
+    """Raised when an Idempotency-Key is reused with a different request payload."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__(
+            f"Idempotency-Key '{key}' was already used with a different request payload.",
+            code="idempotency_conflict",
+            details={"idempotency_key": key},
+        )
+
+
+class RateLimitError(AssistantError):
+    """Raised when caller exceeds configured rate_limit_per_minute."""
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(
+            f"Rate limit exceeded ({limit} requests/minute). Retry shortly.",
+            code="rate_limit_exceeded",
+            details={"limit_per_minute": limit},
+        )
+
+
+class PayloadTooLargeError(AssistantError):
+    """Raised when an incoming HTTP request exceeds max_request_bytes."""
+
+    def __init__(self, max_bytes: int) -> None:
+        super().__init__(
+            f"Request payload exceeds maximum allowed size of {max_bytes} bytes.",
+            code="payload_too_large",
+            details={"max_request_bytes": max_bytes},
+        )

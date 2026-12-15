@@ -18,6 +18,7 @@ from assistant.core.models import (
     MemoryFact,
     Message,
     Note,
+    RecurrenceRule,
     Task,
     TaskStatus,
     WorkflowDefinition,
@@ -32,6 +33,8 @@ from assistant.data.orm import (
     ConversationRow,
     EntityLinkRow,
     EventRow,
+    HookDeliveryRow,
+    IdempotencyRecordRow,
     MemoryFactRow,
     MessageRow,
     NoteRow,
@@ -745,6 +748,7 @@ class AssistantStore:
     # ------------------------------------------------------------------
     @staticmethod
     def _event_to_model(row: EventRow) -> CalendarEvent:
+        rec_raw = json.loads(row.recurrence_json) if row.recurrence_json else None
         return CalendarEvent(
             id=row.id,
             schema_version=row.schema_version,
@@ -754,11 +758,29 @@ class AssistantStore:
             timezone=row.timezone,
             start_at=ensure_tz_aware(row.start_at, "UTC"),
             end_at=ensure_tz_aware(row.end_at, "UTC"),
+            recurrence=RecurrenceRule.model_validate(rec_raw) if rec_raw else None,
+            exdates=json.loads(row.exdates_json or "[]"),
+            overrides=json.loads(row.overrides_json or "{}"),
             created_at=row.created_at,
             updated_at=row.updated_at,
             deleted_at=row.deleted_at,
             expires_at=row.expires_at,
         )
+
+    @staticmethod
+    def _event_snapshot(row: EventRow) -> dict[str, Any]:
+        return {
+            "id": row.id,
+            "version": row.version,
+            "title": row.title,
+            "description": row.description,
+            "timezone": row.timezone,
+            "start_at": ensure_tz_aware(row.start_at, "UTC").isoformat(),
+            "end_at": ensure_tz_aware(row.end_at, "UTC").isoformat(),
+            "recurrence": json.loads(row.recurrence_json) if row.recurrence_json else None,
+            "exdates": json.loads(row.exdates_json or "[]"),
+            "overrides": json.loads(row.overrides_json or "{}"),
+        }
 
     def create_event(
         self, event: CalendarEvent, *, project_ref: str | None = None, changed_by: str = "system"
@@ -775,6 +797,13 @@ class AssistantStore:
                 timezone=event.timezone,
                 start_at=event.start_at.astimezone(UTC),
                 end_at=event.end_at.astimezone(UTC),
+                recurrence_json=(
+                    json.dumps(event.recurrence.model_dump(mode="json"), ensure_ascii=False)
+                    if event.recurrence
+                    else None
+                ),
+                exdates_json=json.dumps(event.exdates, ensure_ascii=False),
+                overrides_json=json.dumps(event.overrides, ensure_ascii=False, default=str),
                 project_ref=project_ref,
                 created_at=event.created_at,
                 updated_at=now,
@@ -788,16 +817,19 @@ class AssistantStore:
                 entity_id=row.id,
                 version=1,
                 operation="create",
-                snapshot={
-                    "id": row.id,
-                    "title": row.title,
-                    "description": row.description,
-                    "timezone": row.timezone,
-                    "start_at": row.start_at.isoformat(),
-                    "end_at": row.end_at.isoformat(),
-                },
+                snapshot=self._event_snapshot(row),
                 changed_by=changed_by,
             )
+            return self._event_to_model(row)
+
+    def get_event(self, event_id: str, *, include_deleted: bool = False) -> CalendarEvent:
+        with self.db.session() as sess:
+            stmt = select(EventRow).where(EventRow.id == event_id)
+            if not include_deleted:
+                stmt = stmt.where(EventRow.deleted_at.is_(None))
+            row = sess.execute(stmt).scalar_one_or_none()
+            if row is None:
+                raise RecordNotFoundError("event", event_id)
             return self._event_to_model(row)
 
     def list_events(self, *, include_deleted: bool = False) -> list[CalendarEvent]:
@@ -806,6 +838,114 @@ class AssistantStore:
             if not include_deleted:
                 stmt = stmt.where(EventRow.deleted_at.is_(None))
             return [self._event_to_model(r) for r in sess.execute(stmt).scalars()]
+
+    def update_event(
+        self,
+        event_id: str,
+        *,
+        expected_version: int,
+        title: str | None = None,
+        description: str | None = None,
+        timezone: str | None = None,
+        start_at: datetime | None = None,
+        end_at: datetime | None = None,
+        exdates: list[str] | None = None,
+        overrides: dict[str, dict[str, Any]] | None = None,
+        changed_by: str = "system",
+        on_conflict: str = "auto_merge",
+    ) -> MergeResult:
+        incoming: dict[str, Any] = {}
+        if title is not None:
+            incoming["title"] = title
+        if description is not None:
+            incoming["description"] = description
+        if timezone is not None:
+            incoming["timezone"] = timezone
+        if start_at is not None:
+            incoming["start_at"] = ensure_tz_aware(start_at, timezone or "UTC").astimezone(UTC).isoformat()
+        if end_at is not None:
+            incoming["end_at"] = ensure_tz_aware(end_at, timezone or "UTC").astimezone(UTC).isoformat()
+        if exdates is not None:
+            incoming["exdates"] = exdates
+        if overrides is not None:
+            incoming["overrides"] = overrides
+
+        with self.db.session() as sess:
+            row = sess.execute(
+                select(EventRow).where(EventRow.id == event_id, EventRow.deleted_at.is_(None))
+            ).scalar_one_or_none()
+            if row is None:
+                raise RecordNotFoundError("event", event_id)
+
+            curr_snap = self._event_snapshot(row)
+            had_conflict = False
+            conflicted_fields: list[str] = []
+
+            if expected_version != row.version:
+                base_snap = self._base_snapshot(
+                    sess, entity_type="event", entity_id=event_id, version=expected_version
+                )
+                merged, conflicted_fields = _three_way_merge(
+                    base=base_snap,
+                    current=curr_snap,
+                    incoming=incoming,
+                    current_version=row.version,
+                    expected_version=expected_version,
+                    text_fields={"title", "description"},
+                    list_fields={"exdates"},
+                )
+                if conflicted_fields and on_conflict == "raise":
+                    raise MergeConflictError("event", event_id, conflicted_fields)
+                had_conflict = bool(conflicted_fields)
+                op = "merge"
+            else:
+                merged = {**curr_snap, **incoming}
+                op = "update"
+
+            row.title = merged["title"]
+            row.description = merged["description"]
+            row.timezone = merged["timezone"]
+            row.start_at = datetime.fromisoformat(merged["start_at"])
+            row.end_at = datetime.fromisoformat(merged["end_at"])
+            row.exdates_json = json.dumps(merged.get("exdates", []), ensure_ascii=False)
+            row.overrides_json = json.dumps(merged.get("overrides", {}), ensure_ascii=False, default=str)
+            row.version += 1
+            row.updated_at = utc_now()
+
+            self._record_history(
+                sess,
+                entity_type="event",
+                entity_id=row.id,
+                version=row.version,
+                operation=op,
+                snapshot=self._event_snapshot(row),
+                changed_by=changed_by,
+            )
+            return MergeResult(
+                record=self._event_to_model(row),
+                had_conflict=had_conflict,
+                conflicted_fields=conflicted_fields,
+            )
+
+    def soft_delete_event(self, event_id: str, *, changed_by: str = "system") -> CalendarEvent:
+        with self.db.session() as sess:
+            row = sess.execute(select(EventRow).where(EventRow.id == event_id)).scalar_one_or_none()
+            if row is None:
+                raise RecordNotFoundError("event", event_id)
+            now = utc_now()
+            row.deleted_at = now
+            row.updated_at = now
+            row.version += 1
+            self._record_history(
+                sess,
+                entity_type="event",
+                entity_id=row.id,
+                version=row.version,
+                operation="soft_delete",
+                snapshot=self._event_snapshot(row),
+                changed_by=changed_by,
+            )
+            return self._event_to_model(row)
 
     # ------------------------------------------------------------------
     # Conversations & Messages (CASCADE ownership)
@@ -1298,3 +1438,93 @@ class AssistantStore:
                 purged_counts[label] = len(rows)
 
         return purged_counts
+
+    # ------------------------------------------------------------------
+    # Idempotency Cache & Hook Delivery Logs (Milestone 3)
+    # ------------------------------------------------------------------
+    def get_idempotency_record(self, key: str) -> dict[str, Any] | None:
+        with self.db.session() as sess:
+            row = sess.execute(
+                select(IdempotencyRecordRow).where(IdempotencyRecordRow.key == key)
+            ).scalar_one_or_none()
+            if row is None:
+                return None
+            return {
+                "key": row.key,
+                "method": row.method,
+                "path": row.path,
+                "request_hash": row.request_hash,
+                "status_code": row.status_code,
+                "response": json.loads(row.response_json),
+            }
+
+    def save_idempotency_record(
+        self,
+        *,
+        key: str,
+        method: str,
+        path: str,
+        request_hash: str,
+        status_code: int,
+        response: Any,
+    ) -> None:
+        with self.db.session() as sess:
+            existing = sess.execute(
+                select(IdempotencyRecordRow).where(IdempotencyRecordRow.key == key)
+            ).scalar_one_or_none()
+            if existing is None:
+                sess.add(
+                    IdempotencyRecordRow(
+                        key=key,
+                        method=method,
+                        path=path,
+                        request_hash=request_hash,
+                        status_code=status_code,
+                        response_json=json.dumps(response, ensure_ascii=False, default=str),
+                        created_at=utc_now(),
+                    )
+                )
+
+    def record_hook_delivery(
+        self,
+        *,
+        hook_name: str,
+        event_type: str,
+        payload: dict[str, Any],
+        status: str,
+        detail: str = "",
+    ) -> str:
+        delivery_id = new_id()
+        with self.db.session() as sess:
+            sess.add(
+                HookDeliveryRow(
+                    id=delivery_id,
+                    hook_name=hook_name,
+                    event_type=event_type,
+                    payload_json=json.dumps(payload, ensure_ascii=False, default=str),
+                    status=status,
+                    detail=detail,
+                    delivered_at=utc_now(),
+                )
+            )
+        return delivery_id
+
+    def list_hook_deliveries(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        with self.db.session() as sess:
+            rows = sess.execute(
+                select(HookDeliveryRow)
+                .order_by(HookDeliveryRow.delivered_at.desc())
+                .limit(limit)
+            ).scalars()
+            return [
+                {
+                    "id": r.id,
+                    "hook_name": r.hook_name,
+                    "event_type": r.event_type,
+                    "payload": json.loads(r.payload_json),
+                    "status": r.status,
+                    "detail": r.detail,
+                    "delivered_at": r.delivered_at.isoformat(),
+                }
+                for r in rows
+            ]

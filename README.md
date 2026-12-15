@@ -49,4 +49,5 @@ Observability records are written per run under:
 pytest
 python scripts/demo_m01.py
 python scripts/demo_m02.py
+python scripts/demo_m03.py
 ```

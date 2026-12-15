@@ -37,8 +37,54 @@ RESTART_REQUIRED_FIELDS: frozenset[str] = frozenset(
         "api_host",
         "api_port",
         "api_token",
+        "allowed_workspaces",
+        "api_version",
     }
 )
+
+
+def _validate_non_protected_dir(value: Path, field_name: str) -> Path:
+    """Prevent configuring OS or drive-root folders as assistant storage or workspaces."""
+    raw_posix = str(value).replace("\\", "/").strip()
+    raw_posix_clean = raw_posix.rstrip("/").lower() or "/"
+    protected_posix_prefixes = (
+        "/etc",
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/system",
+        "/library",
+    )
+    if raw_posix_clean in {"/", "/var"} or any(
+        raw_posix_clean == prefix or raw_posix_clean.startswith(prefix + "/")
+        for prefix in protected_posix_prefixes
+    ):
+        raise ValueError(
+            f"Protected system directory '{value}' cannot be used for {field_name}. "
+            "Choose a dedicated user or project subdirectory instead."
+        )
+
+    resolved = value.expanduser().resolve()
+    if len(resolved.parts) <= 1:
+        raise ValueError(
+            f"Drive or filesystem root '{value}' cannot be used for {field_name}. "
+            "Choose a dedicated subdirectory instead."
+        )
+
+    protected_win_roots = {
+        "windows",
+        "program files",
+        "program files (x86)",
+        "programdata",
+        "system volume information",
+        "$recycle.bin",
+    }
+    if len(resolved.parts) >= 2 and resolved.parts[1].lower() in protected_win_roots:
+        raise ValueError(
+            f"Protected Windows system folder '{value}' cannot be used for {field_name}. "
+            "Choose a dedicated user or project subdirectory instead."
+        )
+    return value
 
 
 class Settings(BaseSettings):
@@ -66,51 +112,19 @@ class Settings(BaseSettings):
     api_host: str = Field(default="127.0.0.1")
     api_port: int = Field(default=8000, ge=1, le=65535)
     api_token: SecretStr = Field(default=SecretStr("change-me-local-dev-token"))
+    api_version: str = Field(default="v1")
+    allowed_workspaces: list[Path] = Field(default_factory=list)
+    max_request_bytes: int = Field(default=1_048_576, ge=1024)
 
     @field_validator("data_dir")
     @classmethod
     def _reject_protected_os_dirs(cls, value: Path) -> Path:
-        """Prevent configuring OS or drive-root folders as assistant storage."""
-        raw_posix = str(value).replace("\\", "/").strip()
-        raw_posix_clean = raw_posix.rstrip("/").lower() or "/"
-        protected_posix_prefixes = (
-            "/etc",
-            "/usr",
-            "/bin",
-            "/sbin",
-            "/system",
-            "/library",
-        )
-        if raw_posix_clean in {"/", "/var"} or any(
-            raw_posix_clean == prefix or raw_posix_clean.startswith(prefix + "/")
-            for prefix in protected_posix_prefixes
-        ):
-            raise ValueError(
-                f"Protected system directory '{value}' cannot be used for data_dir. "
-                "Choose a dedicated user or project subdirectory instead."
-            )
+        return _validate_non_protected_dir(value, "data_dir")
 
-        resolved = value.expanduser().resolve()
-        if len(resolved.parts) <= 1:
-            raise ValueError(
-                f"Drive or filesystem root '{value}' cannot be used for data_dir. "
-                "Choose a dedicated subdirectory instead."
-            )
-
-        protected_win_roots = {
-            "windows",
-            "program files",
-            "program files (x86)",
-            "programdata",
-            "system volume information",
-            "$recycle.bin",
-        }
-        if len(resolved.parts) >= 2 and resolved.parts[1].lower() in protected_win_roots:
-            raise ValueError(
-                f"Protected Windows system folder '{value}' cannot be used for data_dir. "
-                "Choose a dedicated user or project subdirectory instead."
-            )
-        return value
+    @field_validator("allowed_workspaces")
+    @classmethod
+    def _validate_workspaces(cls, values: list[Path]) -> list[Path]:
+        return [_validate_non_protected_dir(v, "allowed_workspaces") for v in values]
 
     # Hot-reloadable runtime settings
     log_level: str = Field(default="INFO", pattern="^(DEBUG|INFO|WARNING|ERROR|CRITICAL)$")
