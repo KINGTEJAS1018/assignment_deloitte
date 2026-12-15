@@ -23,7 +23,7 @@ htmlcov/
 secrets.*
 
 # Local user data, databases, logs, and observability traces
-data/
+/data/
 *.db
 *.db-wal
 *.db-shm

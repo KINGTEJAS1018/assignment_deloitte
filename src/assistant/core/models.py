@@ -94,11 +94,14 @@ class DomainModel(BaseModel):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     schema_version: int = Field(default=1, ge=1)
+    version: int = Field(default=1, ge=1)
     id: str = Field(default_factory=new_id)
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
+    deleted_at: datetime | None = None
+    expires_at: datetime | None = None
 
-    @field_validator("created_at", "updated_at", mode="before")
+    @field_validator("created_at", "updated_at", "deleted_at", "expires_at", mode="before")
     @classmethod
     def _coerce_tz(cls, value: Any) -> Any:
         if isinstance(value, datetime):
@@ -184,3 +187,21 @@ class Conversation(DomainModel):
 
     title: str = "Untitled Conversation"
     messages: list[Message] = Field(default_factory=list)
+
+
+class WorkflowDefinition(DomainModel):
+    """A reusable multi-step assistant workflow stored locally."""
+
+    name: str = Field(min_length=1, max_length=250)
+    description: str = ""
+    definition: dict[str, Any] = Field(default_factory=dict)
+    is_active: bool = True
+
+
+class MemoryFact(DomainModel):
+    """A long-term user memory fact with provenance and confidence."""
+
+    subject: str = Field(min_length=1, max_length=250)
+    fact_text: str = Field(min_length=1)
+    source: str = "manual"
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)

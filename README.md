@@ -48,4 +48,5 @@ Observability records are written per run under:
 ```powershell
 pytest
 python scripts/demo_m01.py
+python scripts/demo_m02.py
 ```
