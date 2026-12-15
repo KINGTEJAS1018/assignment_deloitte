@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from dotenv import dotenv_values
-from pydantic import Field, SecretStr, ValidationError
+from pydantic import Field, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from assistant.core.errors import ConfigError, UnsafeReloadError
@@ -66,6 +66,51 @@ class Settings(BaseSettings):
     api_host: str = Field(default="127.0.0.1")
     api_port: int = Field(default=8000, ge=1, le=65535)
     api_token: SecretStr = Field(default=SecretStr("change-me-local-dev-token"))
+
+    @field_validator("data_dir")
+    @classmethod
+    def _reject_protected_os_dirs(cls, value: Path) -> Path:
+        """Prevent configuring OS or drive-root folders as assistant storage."""
+        raw_posix = str(value).replace("\\", "/").strip()
+        raw_posix_clean = raw_posix.rstrip("/").lower() or "/"
+        protected_posix_prefixes = (
+            "/etc",
+            "/usr",
+            "/bin",
+            "/sbin",
+            "/system",
+            "/library",
+        )
+        if raw_posix_clean in {"/", "/var"} or any(
+            raw_posix_clean == prefix or raw_posix_clean.startswith(prefix + "/")
+            for prefix in protected_posix_prefixes
+        ):
+            raise ValueError(
+                f"Protected system directory '{value}' cannot be used for data_dir. "
+                "Choose a dedicated user or project subdirectory instead."
+            )
+
+        resolved = value.expanduser().resolve()
+        if len(resolved.parts) <= 1:
+            raise ValueError(
+                f"Drive or filesystem root '{value}' cannot be used for data_dir. "
+                "Choose a dedicated subdirectory instead."
+            )
+
+        protected_win_roots = {
+            "windows",
+            "program files",
+            "program files (x86)",
+            "programdata",
+            "system volume information",
+            "$recycle.bin",
+        }
+        if len(resolved.parts) >= 2 and resolved.parts[1].lower() in protected_win_roots:
+            raise ValueError(
+                f"Protected Windows system folder '{value}' cannot be used for data_dir. "
+                "Choose a dedicated user or project subdirectory instead."
+            )
+        return value
 
     # Hot-reloadable runtime settings
     log_level: str = Field(default="INFO", pattern="^(DEBUG|INFO|WARNING|ERROR|CRITICAL)$")

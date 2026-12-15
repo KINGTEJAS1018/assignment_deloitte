@@ -24,6 +24,7 @@ class ObservabilityEvent:
     action: str
     status: RunStatus
     timestamp: str
+    timestamp_unix: float
     duration_ms: float | None = None
     cost_usd: float | None = None
     parent_run_id: str | None = None
@@ -34,6 +35,7 @@ class ObservabilityEvent:
             "run_id": self.run_id,
             "parent_run_id": self.parent_run_id,
             "timestamp": self.timestamp,
+            "timestamp_unix": self.timestamp_unix,
             "component": self.component,
             "action": self.action,
             "status": self.status.value,
@@ -83,11 +85,13 @@ class RunScope:
         if cost_usd is not None:
             self._total_cost_usd += float(cost_usd)
 
+        now = utc_now()
         cleaned_meta = self._system.scrubber.scrub_value(metadata or {})
         event = ObservabilityEvent(
             run_id=self.run_id,
             parent_run_id=self.parent_run_id,
-            timestamp=utc_now().isoformat(),
+            timestamp=now.isoformat(),
+            timestamp_unix=round(now.timestamp(), 6),
             component=component or self.component,
             action=action,
             status=status,
@@ -111,6 +115,7 @@ class RunScope:
         if self.status == RunStatus.RUNNING:
             self.status = RunStatus.SUCCEEDED
         total_ms = round((time.perf_counter() - self._start_perf) * 1000.0, 3)
+        finished_at = utc_now()
         summary: dict[str, Any] = {
             "run_id": self.run_id,
             "parent_run_id": self.parent_run_id,
@@ -118,7 +123,9 @@ class RunScope:
             "action": self.action,
             "status": self.status.value,
             "started_at": self._started_at.isoformat(),
-            "finished_at": utc_now().isoformat(),
+            "started_at_unix": round(self._started_at.timestamp(), 6),
+            "finished_at": finished_at.isoformat(),
+            "finished_at_unix": round(finished_at.timestamp(), 6),
             "duration_ms": total_ms,
             "total_cost_usd": round(self._total_cost_usd, 8),
             "event_count": self._event_count,

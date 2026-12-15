@@ -94,8 +94,10 @@ class _JsonLineFormatter(logging.Formatter):
         self._scrubber = scrubber
 
     def format(self, record: logging.LogRecord) -> str:
+        now = utc_now()
         payload: dict[str, Any] = {
-            "timestamp": utc_now().isoformat(),
+            "timestamp": now.isoformat(),
+            "timestamp_unix": round(now.timestamp(), 6),
             "level": record.levelname,
             "logger": record.name,
             "message": self._scrubber.scrub_text(record.getMessage()),

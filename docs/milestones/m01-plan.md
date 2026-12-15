@@ -17,14 +17,16 @@ Establish the foundational Python package for the Local Desktop Assistant (`src/
 
 ## 4. Brief Ambiguities & Gaps (see `docs/gap-log.md` for full rationale)
 - **Settings precedence order:** Not specified -> Defined as: `per-run overrides > CLI arguments > environment variables / .env > config.toml > built-in defaults`.
+- **Protected directory safety:** Prevent accidental targeting of OS folders -> `Settings` rejects `C:\Windows`, `C:\Program Files`, `C:\ProgramData`, drive roots, and POSIX system folders (`/`, `/etc`, `/usr`, `/bin`, `/sbin`, `/System`, `/Library`).
 - **Runtime-safe vs restart-required settings:** Not specified -> Explicitly partitioned in `Settings` metadata (`HOT_RELOADABLE_FIELDS` vs `RESTART_REQUIRED_FIELDS`).
-- **Observability storage layout:** Not specified -> `<data_dir>/observability/<YYYY-MM-DD>/<run_id>/events.jsonl` plus `summary.json`, plus a `latest` discovery helper / `assistant paths` CLI command.
+- **Observability storage layout & timestamps:** Not specified -> `<data_dir>/observability/<YYYY-MM-DD>/<run_id>/events.jsonl` plus `summary.json`, emitting both ISO-8601 UTC and `timestamp_unix` epoch floats; M3 will bridge FastAPI `asgi-correlation-id` into `run_id`.
 - **Shared model evolution:** M2 builds on M1's "models that change over time" -> Every shared domain model carries `schema_version` and an upcasting registry so older saved payloads open cleanly in newer releases.
+- **Seed data & scope alignment:** Guided by `seed_data_info.pdf` (Meera Iyer / Lumora Systems / `Asia/Kolkata` / March 2026, mixed-script snippets, fake keys) and strictly SQLite-only with Tasks modeled as action items (not arbitrary shell runners).
 
 ## 5. Definition of Done
-- Fresh environment can install from `pyproject.toml` and run `pytest` offline with zero network/LLM calls.
-- Config typos raise clear, actionable errors with closest-match suggestions.
+- Fresh environment (local `.venv` or `Dockerfile`) can install from `pyproject.toml` and run `pytest` offline with zero network/LLM calls.
+- Config typos and protected OS `data_dir` paths raise clear, actionable errors.
 - `data_dir` can be relocated cleanly with zero hardcoded paths.
 - Runtime reload succeeds for safe fields and rejects unsafe fields clearly.
-- Logs and observability records capture `run_id`, timestamp, duration, cost (if any), and status while redacting all secrets.
-- `scripts/demo_m01.py` runs end-to-end cleanly, `m01-design.md` is written, and Git history is clean and tagged `m1`.
+- Logs and observability records capture `run_id`, ISO-8601 and `timestamp_unix` timestamps, duration, cost (if any), and status while redacting all secrets (including synthetic token formats).
+- `scripts/demo_m01.py` runs end-to-end cleanly, `m01-design.md` is updated, and Git history is clean and tagged `m1`.

@@ -224,3 +224,82 @@ def test_cli_paths_and_runs_commands(
     out = json.loads(capsys.readouterr().out)
     assert Path(out["data_dir"]) == isolated_data_dir.resolve()
     assert Path(out["observability_dir"]).exists()
+
+
+@pytest.mark.parametrize(
+    "bad_dir",
+    [
+        "C:\\Windows",
+        "C:\\Windows\\System32",
+        "C:\\Program Files\\Assistant",
+        "/etc/assistant",
+        "/",
+    ],
+)
+def test_protected_os_dirs_rejected(bad_dir: str) -> None:
+    with pytest.raises(ConfigError, match="Protected|root"):
+        load_settings(cli_overrides={"data_dir": Path(bad_dir)})
+
+
+def test_unix_timestamps_in_logs_and_observability(isolated_data_dir: Path) -> None:
+    settings = load_settings(
+        env_file=None,
+        environ={
+            "ASSISTANT_DATA_DIR": str(isolated_data_dir),
+            "ASSISTANT_LOG_FORMAT": "json",
+        },
+    )
+    logger, scrubber = configure_logging(settings, logger_name="assistant.test_unix")
+    obs = ObservabilitySystem(settings.observability_dir, scrubber=scrubber)
+    logger.info("UNIX timestamp verification event")
+    with obs.start_run("api", "check_timestamps") as scope:
+        scope.record("step_ok")
+
+    log_records = [
+        json.loads(line)
+        for line in (settings.logs_dir / "assistant.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line.strip()
+    ]
+    assert log_records
+    assert isinstance(log_records[-1]["timestamp_unix"], float)
+    assert log_records[-1]["timestamp_unix"] > 1_700_000_000
+
+    runs = obs.list_runs()
+    assert len(runs) == 1
+    assert isinstance(runs[0]["started_at_unix"], float)
+    assert isinstance(runs[0]["finished_at_unix"], float)
+    assert runs[0]["finished_at_unix"] >= runs[0]["started_at_unix"]
+
+    run_data = obs.load_run(runs[0]["run_id"])
+    assert run_data is not None
+    assert all(isinstance(ev["timestamp_unix"], float) for ev in run_data["events"])
+
+
+def test_seed_data_world_timezone_utf8_and_fake_secrets() -> None:
+    """Offline check aligned with seed_data_info.pdf (Meera Iyer / Lumora / March 2026)."""
+    ist = ZoneInfo("Asia/Kolkata")
+    beacon_sync = CalendarEvent(
+        id="evt-beacon-ist",
+        title="Helio Foods Beacon Pilot Handover",
+        start_at=datetime(2026, 3, 4, 23, 0, tzinfo=ist),
+        end_at=datetime(2026, 3, 5, 1, 0, tzinfo=ist),
+        timezone="Asia/Kolkata",
+    )
+    assert beacon_sync.duration.total_seconds() == 7200
+    assert beacon_sync.crosses_midnight is True
+
+    mixed_note = Note(
+        id="note-alpha-mix",
+        title="Lumora Alpha Handoff",
+        content="Orion warehouse cutover: कल सुबह 9:30 IST तक checklist भेजना है (₹45,000 vendor cap).",
+        rel_path="notes/alpha-handoff.md",
+    )
+    assert "कल सुबह" in mixed_note.content
+
+    fake_key = "sk-lumoraFakeSyntheticKey9876543210"
+    scrubber = SecretScrubber([fake_key])
+    cleaned = scrubber.scrub_text(f"Export using key {fake_key} for Meera Iyer")
+    assert fake_key not in cleaned
+    assert "[REDACTED]" in cleaned
