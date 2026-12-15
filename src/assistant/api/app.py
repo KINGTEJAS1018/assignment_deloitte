@@ -1,4 +1,4 @@
-"""FastAPI application factory, middleware, auth, and /api/v1 routes (Milestone 3)."""
+"""FastAPI local HTTP API (v1) wired to M1 observability, M2 async DB, and M3 services."""
 
 from __future__ import annotations
 
@@ -10,34 +10,29 @@ import uuid
 from collections import deque
 from contextvars import ContextVar
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, Query, Request, status
 from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from assistant.api.schemas import (
-    EventCreateRequest,
-    EventUpdateRequest,
-    FileWriteRequest,
-    NoteCreateRequest,
-    NoteUpdateRequest,
-    TaskCreateRequest,
-    TaskUpdateRequest,
+    EventCreate,
+    EventUpdate,
+    FileWrite,
+    NoteCreate,
+    NoteUpdate,
+    TaskCreate,
+    TaskUpdate,
 )
-from assistant.core.config import SettingsManager
-from assistant.core.errors import (
-    AccessDeniedError,
-    AssistantError,
-    IdempotencyConflictError,
-    MergeConflictError,
-    PayloadTooLargeError,
-    RateLimitError,
-    RecordNotFoundError,
-)
-from assistant.core.logging import SecretScrubber
-from assistant.core.models import CalendarEvent, Note, Task, TaskStatus
-from assistant.core.observability import ObservabilitySystem
-from assistant.data.repositories import AssistantStore
+from assistant.config import SettingsManager
+from assistant.db.migrations import current_revision
+from assistant.db.repositories import AssistantRepository
+from assistant.db.seed import load_lumora_seed_data
+from assistant.errors import AccessDeniedError, AssistantError, ConflictError, RateLimitError
+from assistant.logging_setup import redact_sensitive_data
+from assistant.observability import RunTracker
 from assistant.services import (
     CalendarService,
     EventHookBus,
@@ -47,163 +42,145 @@ from assistant.services import (
     WorkspaceBoundary,
 )
 
-_REQUEST_ID_CTX: ContextVar[str] = ContextVar("assistant_request_id", default="")
+_REQUEST_ID: ContextVar[str] = ContextVar("assistant_request_id", default="")
+_BEARER = HTTPBearer(auto_error=False)
 
 
-class _SlidingWindowRateLimiter:
+class _RateLimiter:
     def __init__(self) -> None:
-        self._timestamps: deque[float] = deque()
+        self._hits: deque[float] = deque()
 
     def check(self, limit_per_minute: int) -> None:
         now = time.monotonic()
         cutoff = now - 60.0
-        while self._timestamps and self._timestamps[0] < cutoff:
-            self._timestamps.popleft()
-        if len(self._timestamps) >= limit_per_minute:
+        while self._hits and self._hits[0] < cutoff:
+            self._hits.popleft()
+        if len(self._hits) >= limit_per_minute:
             raise RateLimitError(limit_per_minute)
-        self._timestamps.append(now)
+        self._hits.append(now)
 
 
-def _hash_payload(method: str, path: str, body: dict[str, Any]) -> str:
+def _hash_request(method: str, path: str, body: dict[str, Any]) -> str:
     canonical = json.dumps({"m": method, "p": path, "b": body}, sort_keys=True, default=str)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def create_app(
     settings_manager: SettingsManager,
-    store: AssistantStore,
+    repo: AssistantRepository,
     *,
+    db_path: Path | str | None = None,
     hooks: EventHookBus | None = None,
-    observability: ObservabilitySystem | None = None,
-    scrubber: SecretScrubber | None = None,
+    tracker: RunTracker | None = None,
+    lifespan: Any = None,
 ) -> FastAPI:
-    """Build the FastAPI local API wired to isolated services and M1 observability."""
+    """Create the FastAPI application with auth, limits, idempotency, and /api/v1 routes."""
     app = FastAPI(
         title="Local Desktop Assistant API",
-        version=settings_manager.current.api_version,
+        version="v1",
         description=(
             "Local-first API for calendar, tasks, notes, and workspace-confined files. "
-            "Older API versions emit Deprecation and Sunset headers before removal."
+            "Future breaking versions will serve deprecated routes with Deprecation and Sunset headers."
         ),
+        lifespan=lifespan,
     )
 
-    hook_bus = hooks or EventHookBus(store)
-    task_svc = TaskService(store, hook_bus)
-    note_svc = NoteService(store)
-    cal_svc = CalendarService(store, hook_bus)
+    hook_bus = hooks or EventHookBus(repo)
+    task_svc = TaskService(repo, hook_bus)
+    note_svc = NoteService(repo)
+    cal_svc = CalendarService(repo, hook_bus)
     boundary = WorkspaceBoundary(settings_manager.current.allowed_workspaces)
     file_svc = FileService(boundary)
-    rate_limiter = _SlidingWindowRateLimiter()
-    safe_scrubber = scrubber or SecretScrubber(
-        [settings_manager.current.api_token.get_secret_value()]
-    )
+    limiter = _RateLimiter()
+    run_tracker = tracker or RunTracker(settings_manager.current)
 
-    def _error_response(http_status: int, code: str, message: str, details: dict[str, Any] | None = None) -> JSONResponse:
-        rid = _REQUEST_ID_CTX.get("") or None
+    def _error_json(http_status: int, code: str, message: str, details: dict[str, Any] | None = None) -> JSONResponse:
+        token = settings_manager.current.api_token
+        clean_msg = redact_sensitive_data(message).replace(token, "[REDACTED]")
         return JSONResponse(
             status_code=http_status,
             content={
                 "code": code,
-                "message": safe_scrubber.scrub_text(message),
-                "details": safe_scrubber.scrub_value(details or {}),
-                "run_id": rid,
+                "message": clean_msg,
+                "details": details or {},
+                "run_id": _REQUEST_ID.get("") or None,
             },
         )
 
     @app.exception_handler(AssistantError)
-    async def _assistant_error_handler(_req: Request, exc: AssistantError) -> JSONResponse:
-        status_map = {
-            RecordNotFoundError: status.HTTP_404_NOT_FOUND,
-            MergeConflictError: status.HTTP_409_CONFLICT,
-            IdempotencyConflictError: status.HTTP_409_CONFLICT,
-            AccessDeniedError: status.HTTP_403_FORBIDDEN,
-            RateLimitError: status.HTTP_429_TOO_MANY_REQUESTS,
-            PayloadTooLargeError: status.HTTP_413_CONTENT_TOO_LARGE,
-        }
-        code_status = status_map.get(type(exc), status.HTTP_400_BAD_REQUEST)
-        return _error_response(code_status, exc.code, exc.message, exc.details)
+    async def _on_assistant_error(_req: Request, exc: AssistantError) -> JSONResponse:
+        return _error_json(exc.status_code, exc.code, exc.message, exc.details)
 
     @app.exception_handler(ValueError)
-    async def _value_error_handler(_req: Request, exc: ValueError) -> JSONResponse:
-        return _error_response(status.HTTP_422_UNPROCESSABLE_CONTENT, "validation_error", str(exc))
+    async def _on_value_error(_req: Request, exc: ValueError) -> JSONResponse:
+        return _error_json(status.HTTP_422_UNPROCESSABLE_CONTENT, "validation_error", str(exc))
 
     @app.middleware("http")
-    async def _request_guard_and_observability(request: Request, call_next: Any) -> Any:
-        corr_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
-        token = _REQUEST_ID_CTX.set(corr_id)
+    async def _guard_and_observe(request: Request, call_next: Any) -> Any:
+        req_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+        ctx_token = _REQUEST_ID.set(req_id)
         settings = settings_manager.current
-
         try:
-            # 1. Request size check
             content_len = request.headers.get("content-length")
             if content_len and int(content_len) > settings.max_request_bytes:
-                return _error_response(
+                return _error_json(
                     status.HTTP_413_CONTENT_TOO_LARGE,
                     "payload_too_large",
                     f"Request exceeds max_request_bytes ({settings.max_request_bytes}).",
                 )
-            raw_body = await request.body()
-            if len(raw_body) > settings.max_request_bytes:
-                return _error_response(
+            body = await request.body()
+            if len(body) > settings.max_request_bytes:
+                return _error_json(
                     status.HTTP_413_CONTENT_TOO_LARGE,
                     "payload_too_large",
                     f"Request exceeds max_request_bytes ({settings.max_request_bytes}).",
                 )
 
-            # 2. Sliding-window rate limit (skip /health)
             if request.url.path != "/api/v1/health":
                 try:
-                    rate_limiter.check(settings.rate_limit_per_minute)
+                    limiter.check(settings.rate_limit_per_minute)
                 except RateLimitError as exc:
-                    return _error_response(
-                        status.HTTP_429_TOO_MANY_REQUESTS, exc.code, exc.message, exc.details
-                    )
+                    return _error_json(exc.status_code, exc.code, exc.message, exc.details)
 
-            # 3. M1 Observability correlation
-            if observability is not None:
-                with observability.start_run(
-                    "api", f"{request.method} {request.url.path}", run_id=corr_id
-                ) as scope:
-                    response = await call_next(request)
-                    scope.record(
-                        "http.response",
-                        metadata={"status_code": response.status_code, "path": request.url.path},
-                    )
-            else:
+            with run_tracker.track(run_id=req_id):
                 response = await call_next(request)
 
-            response.headers["X-Request-ID"] = corr_id
-            response.headers["X-API-Version"] = settings.api_version
+            response.headers["X-Request-ID"] = req_id
+            response.headers["X-API-Version"] = "v1"
             return response
         finally:
-            _REQUEST_ID_CTX.reset(token)
+            _REQUEST_ID.reset(ctx_token)
 
-    def _require_auth(authorization: str | None = Header(default=None)) -> None:
-        expected = settings_manager.current.api_token.get_secret_value()
-        if not authorization or not authorization.startswith("Bearer "):
+    def _require_auth(
+        credentials: HTTPAuthorizationCredentials | None = Depends(_BEARER),
+    ) -> None:
+        expected = settings_manager.current.api_token
+        if credentials is None or credentials.scheme.lower() != "bearer":
             raise AccessDeniedError("Missing or malformed Bearer token.")
-        provided = authorization.removeprefix("Bearer ").strip()
-        if not secrets.compare_digest(provided, expected):
+        if not secrets.compare_digest(credentials.credentials.strip(), expected):
             raise AccessDeniedError("Invalid API token.")
 
-    def _run_idempotent(
+    async def _idempotent(
         request: Request,
         idem_key: str | None,
         payload: dict[str, Any],
-        handler: Any,
+        action: Any,
         *,
         status_code: int = status.HTTP_200_OK,
     ) -> JSONResponse:
         if idem_key:
-            req_hash = _hash_payload(request.method, request.url.path, payload)
-            cached = store.get_idempotency_record(idem_key)
+            req_hash = _hash_request(request.method, request.url.path, payload)
+            cached = await repo.get_idempotency(idem_key)
             if cached is not None:
                 if cached["request_hash"] != req_hash:
-                    raise IdempotencyConflictError(idem_key)
+                    raise ConflictError(
+                        f"Idempotency-Key '{idem_key}' was reused with a different payload.",
+                        details={"idempotency_key": idem_key},
+                    )
                 return JSONResponse(status_code=cached["status_code"], content=cached["response"])
 
-            result = handler()
-            store.save_idempotency_record(
+            result = await action()
+            await repo.save_idempotency(
                 key=idem_key,
                 method=request.method,
                 path=request.url.path,
@@ -213,29 +190,43 @@ def create_app(
             )
             return JSONResponse(status_code=status_code, content=result)
 
-        return JSONResponse(status_code=status_code, content=handler())
+        return JSONResponse(status_code=status_code, content=await action())
 
     # ------------------------------------------------------------------
-    # Health (Unauthenticated)
+    # Health & Evaluator Info
     # ------------------------------------------------------------------
     @app.get("/api/v1/health")
-    def health() -> dict[str, str]:
-        return {"status": "ok", "api_version": settings_manager.current.api_version}
+    async def health() -> dict[str, str]:
+        return {"status": "ok", "api_version": "v1"}
+
+    @app.get("/api/v1/system/info", dependencies=[Depends(_require_auth)])
+    async def system_info() -> dict[str, Any]:
+        return {
+            "app_name": settings_manager.current.app_name,
+            "api_version": "v1",
+            "alembic_revision": current_revision(db_path) if db_path else None,
+            "data_dir": str(settings_manager.current.data_dir),
+            "allowed_workspaces": [str(p) for p in boundary.allowed_roots],
+            "recent_runs": run_tracker.list_runs(limit=10),
+        }
+
+    @app.post("/api/v1/seed", dependencies=[Depends(_require_auth)])
+    async def seed_data() -> dict[str, int]:
+        return await load_lumora_seed_data(repo)
 
     # ------------------------------------------------------------------
     # Tasks
     # ------------------------------------------------------------------
     @app.post("/api/v1/tasks", dependencies=[Depends(_require_auth)])
-    def create_task(
-        body: TaskCreateRequest,
+    async def create_task(
+        body: TaskCreate,
         request: Request,
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> JSONResponse:
-        def _do() -> dict[str, Any]:
-            t = task_svc.create(Task(**body.model_dump()))
-            return t.model_dump(mode="json")
+        async def _do() -> dict[str, Any]:
+            return await task_svc.create(**body.model_dump(), changed_by="api")
 
-        return _run_idempotent(
+        return await _idempotent(
             request,
             idempotency_key,
             body.model_dump(mode="json"),
@@ -244,47 +235,47 @@ def create_app(
         )
 
     @app.get("/api/v1/tasks", dependencies=[Depends(_require_auth)])
-    def list_tasks(status_filter: TaskStatus | None = Query(default=None, alias="status")) -> list[dict[str, Any]]:
-        return [t.model_dump(mode="json") for t in task_svc.list(status=status_filter)]
+    async def list_tasks(status_filter: str | None = Query(default=None, alias="status")) -> list[dict[str, Any]]:
+        return await task_svc.list(status=status_filter)
 
     @app.get("/api/v1/tasks/{task_id}", dependencies=[Depends(_require_auth)])
-    def get_task(task_id: str) -> dict[str, Any]:
-        return task_svc.get(task_id).model_dump(mode="json")
+    async def get_task(task_id: str) -> dict[str, Any]:
+        return await task_svc.get(task_id)
 
     @app.patch("/api/v1/tasks/{task_id}", dependencies=[Depends(_require_auth)])
-    def update_task(
+    async def update_task(
         task_id: str,
-        body: TaskUpdateRequest,
+        body: TaskUpdate,
         request: Request,
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> JSONResponse:
-        def _do() -> dict[str, Any]:
-            res = task_svc.update(task_id, **body.model_dump())
+        async def _do() -> dict[str, Any]:
+            res = await task_svc.update(task_id, **body.model_dump(), changed_by="api")
             return {
-                "record": res.record.model_dump(mode="json"),
+                "record": res.record,
                 "had_conflict": res.had_conflict,
                 "conflicted_fields": res.conflicted_fields,
             }
 
-        return _run_idempotent(request, idempotency_key, body.model_dump(mode="json"), _do)
+        return await _idempotent(request, idempotency_key, body.model_dump(mode="json"), _do)
 
     @app.delete("/api/v1/tasks/{task_id}", dependencies=[Depends(_require_auth)])
-    def delete_task(task_id: str) -> dict[str, Any]:
-        return task_svc.delete(task_id).model_dump(mode="json")
+    async def delete_task(task_id: str) -> dict[str, Any]:
+        return await task_svc.delete(task_id, changed_by="api")
 
     # ------------------------------------------------------------------
-    # Notes & Unified Search
+    # Notes, History, Restore & Unified Search
     # ------------------------------------------------------------------
     @app.post("/api/v1/notes", dependencies=[Depends(_require_auth)])
-    def create_note(
-        body: NoteCreateRequest,
+    async def create_note(
+        body: NoteCreate,
         request: Request,
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> JSONResponse:
-        def _do() -> dict[str, Any]:
-            return note_svc.create(Note(**body.model_dump())).model_dump(mode="json")
+        async def _do() -> dict[str, Any]:
+            return await note_svc.create(**body.model_dump(), changed_by="api")
 
-        return _run_idempotent(
+        return await _idempotent(
             request,
             idempotency_key,
             body.model_dump(mode="json"),
@@ -293,45 +284,67 @@ def create_app(
         )
 
     @app.get("/api/v1/notes", dependencies=[Depends(_require_auth)])
-    def list_notes() -> list[dict[str, Any]]:
-        return [n.model_dump(mode="json") for n in note_svc.list()]
+    async def list_notes() -> list[dict[str, Any]]:
+        return await note_svc.list()
+
+    @app.get("/api/v1/notes/{note_id}", dependencies=[Depends(_require_auth)])
+    async def get_note(note_id: str) -> dict[str, Any]:
+        return await note_svc.get(note_id)
 
     @app.patch("/api/v1/notes/{note_id}", dependencies=[Depends(_require_auth)])
-    def update_note(note_id: str, body: NoteUpdateRequest) -> dict[str, Any]:
-        res = note_svc.update(note_id, **body.model_dump())
+    async def update_note(note_id: str, body: NoteUpdate) -> dict[str, Any]:
+        res = await note_svc.update(note_id, **body.model_dump(), changed_by="api")
         return {
-            "record": res.record.model_dump(mode="json"),
+            "record": res.record,
             "had_conflict": res.had_conflict,
             "conflicted_fields": res.conflicted_fields,
         }
 
+    @app.delete("/api/v1/notes/{note_id}", dependencies=[Depends(_require_auth)])
+    async def delete_note(note_id: str) -> dict[str, Any]:
+        return await note_svc.delete(note_id, changed_by="api")
+
+    @app.post("/api/v1/notes/{note_id}/restore", dependencies=[Depends(_require_auth)])
+    async def restore_deleted_note(note_id: str) -> dict[str, Any]:
+        return await note_svc.restore(note_id, changed_by="api")
+
+    @app.get("/api/v1/notes/{note_id}/history", dependencies=[Depends(_require_auth)])
+    async def note_history(note_id: str) -> list[dict[str, Any]]:
+        return await note_svc.history(note_id)
+
+    @app.post("/api/v1/notes/{note_id}/restore/{target_version}", dependencies=[Depends(_require_auth)])
+    async def restore_note_version(note_id: str, target_version: int) -> dict[str, Any]:
+        return await note_svc.restore_version(note_id, target_version, changed_by="api")
+
     @app.get("/api/v1/search", dependencies=[Depends(_require_auth)])
-    def search(q: str = Query(min_length=1), limit: int = Query(default=20, ge=1, le=100)) -> list[dict[str, Any]]:
-        return [
-            {
-                "entity_type": h.entity_type,
-                "entity_id": h.entity_id,
-                "title": h.title,
-                "snippet": h.snippet,
-                "rank": h.rank,
-            }
-            for h in note_svc.search(q, limit=limit)
-        ]
+    async def search(
+        q: str = Query(min_length=1), limit: int = Query(default=20, ge=1, le=100)
+    ) -> list[dict[str, Any]]:
+        return await note_svc.search(q, limit=limit)
 
     # ------------------------------------------------------------------
-    # Calendar Events & Recurrence Expansion
+    # Calendar Events
     # ------------------------------------------------------------------
     @app.post("/api/v1/events", dependencies=[Depends(_require_auth)])
-    def create_event(
-        body: EventCreateRequest,
+    async def create_event(
+        body: EventCreate,
         request: Request,
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> JSONResponse:
-        def _do() -> dict[str, Any]:
-            created, clashes = cal_svc.create(CalendarEvent(**body.model_dump()))
-            return {"event": created.model_dump(mode="json"), "clash_hints": clashes}
+        async def _do() -> dict[str, Any]:
+            created, clashes = await cal_svc.create(
+                title=body.title,
+                description=body.description,
+                timezone_name=body.timezone,
+                start_at=body.start_at,
+                end_at=body.end_at,
+                recurrence=body.recurrence.model_dump(mode="json") if body.recurrence else None,
+                exdates=body.exdates,
+                overrides=body.overrides,
+            )
+            return {"event": created, "clash_hints": clashes}
 
-        return _run_idempotent(
+        return await _idempotent(
             request,
             idempotency_key,
             body.model_dump(mode="json"),
@@ -340,57 +353,65 @@ def create_app(
         )
 
     @app.get("/api/v1/events", dependencies=[Depends(_require_auth)])
-    def list_events(
+    async def list_events(
         start: datetime | None = Query(default=None),
         end: datetime | None = Query(default=None),
     ) -> list[dict[str, Any]]:
-        occs = cal_svc.list_occurrences(range_start=start, range_end=end)
-        return [
-            {
-                "event_id": o.event_id,
-                "occurrence_key": o.occurrence_key,
-                "title": o.title,
-                "description": o.description,
-                "timezone": o.timezone,
-                "start_at": o.start_at.isoformat(),
-                "end_at": o.end_at.isoformat(),
-                "is_recurring": o.is_recurring,
-                "is_override": o.is_override,
-            }
-            for o in occs
-        ]
+        return await cal_svc.list_occurrences(range_start=start, range_end=end)
 
     @app.patch("/api/v1/events/{event_id}", dependencies=[Depends(_require_auth)])
-    def update_event(event_id: str, body: EventUpdateRequest) -> dict[str, Any]:
-        res, clashes = cal_svc.update(event_id, **body.model_dump())
+    async def update_event(event_id: str, body: EventUpdate) -> dict[str, Any]:
+        res, clashes = await cal_svc.update(
+            event_id,
+            expected_version=body.expected_version,
+            title=body.title,
+            description=body.description,
+            timezone_name=body.timezone,
+            start_at=body.start_at,
+            end_at=body.end_at,
+            exdates=body.exdates,
+            overrides=body.overrides,
+            on_conflict=body.on_conflict,
+        )
         return {
-            "record": res.record.model_dump(mode="json"),
+            "record": res.record,
             "had_conflict": res.had_conflict,
             "conflicted_fields": res.conflicted_fields,
             "clash_hints": clashes,
         }
 
     # ------------------------------------------------------------------
-    # Workspace-Confined Files & Hook Delivery Log
+    # Workspace Files, Hooks & Retention Preview/Purge
     # ------------------------------------------------------------------
     @app.get("/api/v1/files", dependencies=[Depends(_require_auth)])
-    def list_files(path: str = Query(default=".")) -> list[dict[str, Any]]:
+    async def list_files(path: str = Query(default=".")) -> list[dict[str, object]]:
         return file_svc.list_files(path)
 
     @app.get("/api/v1/files/content", dependencies=[Depends(_require_auth)])
-    def read_file_content(path: str = Query(min_length=1)) -> dict[str, str]:
+    async def read_file(path: str = Query(min_length=1)) -> dict[str, str]:
         return file_svc.read_text(path)
 
     @app.post("/api/v1/files", dependencies=[Depends(_require_auth)])
-    def write_file_content(body: FileWriteRequest) -> dict[str, Any]:
+    async def write_file(body: FileWrite) -> dict[str, object]:
         return file_svc.write_text(body.path, body.content)
 
     @app.delete("/api/v1/files", dependencies=[Depends(_require_auth)])
-    def delete_workspace_file(path: str = Query(min_length=1)) -> dict[str, str]:
+    async def delete_file(path: str = Query(min_length=1)) -> dict[str, str]:
         return file_svc.delete_file(path)
 
     @app.get("/api/v1/hooks", dependencies=[Depends(_require_auth)])
-    def list_hook_deliveries(limit: int = Query(default=50, ge=1, le=200)) -> list[dict[str, Any]]:
-        return hook_bus.list_deliveries(limit=limit)
+    async def list_hooks(limit: int = Query(default=50, ge=1, le=200)) -> list[dict[str, Any]]:
+        return await hook_bus.list_deliveries(limit=limit)
+
+    @app.get("/api/v1/retention/preview", dependencies=[Depends(_require_auth)])
+    async def retention_preview(within_days: int = Query(default=30, ge=1, le=3650)) -> dict[str, Any]:
+        return {
+            "rules": repo.retention.describe(),
+            "expiring": await repo.preview_expiring(within_days=within_days),
+        }
+
+    @app.post("/api/v1/retention/purge", dependencies=[Depends(_require_auth)])
+    async def retention_purge() -> dict[str, int]:
+        return await repo.purge_expired()
 
     return app

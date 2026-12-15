@@ -1,0 +1,6 @@
+# Flat TOML settings. Environment variables and explicit overrides take precedence.
+app_name = "Local Assistant"
+environment = "development"
+data_dir = "~/.local-assistant"
+log_level = "INFO"
+observability_enabled = true

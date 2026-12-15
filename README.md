@@ -1,53 +1,50 @@
-# Local Desktop Assistant — Backend & Agent Layer
+# Local Desktop Assistant (Milestones 1–3)
 
-A local-first, privacy-preserving backend and agent layer built milestone-by-milestone in Python.
+A clean, local-first Python backend built milestone-by-milestone following the assignment brief:
+- **M1:** Settings precedence, atomic runtime reload, protected OS folder guard, redacted JSON logs, and local run observability (`runs.jsonl`).
+- **M2:** Async SQLite (`aiosqlite` + SQLAlchemy 2.0), **Alembic** migrations, unified **FTS5** search, change history & restore, git-style concurrent merge, soft deletion, and TTL retention rules.
+- **M3:** Isolated service layer, user-defined workspace file boundary, FastAPI `/api/v1` API with Swagger UI **Authorize 🔒**, idempotency keys, DST-safe recurring events + clash hints, rate/size limits, and event hooks.
 
-## Ground Rules
-- **Local first:** All data, state, logs, and observability records stay on your machine under `ASSISTANT_DATA_DIR`.
-- **Only LLM API calls leave the machine:** No analytics, no cloud databases, no external observability SaaS.
-- **SQLite only:** No Redis, Celery, Kubernetes, or external database servers.
-- **Never commit secrets:** Copy `.env.example` to `.env` locally; `.env` and `data/` are gitignored.
+---
 
-## Quick Setup (Reproducible)
+## 1. Quick Setup (Fresh Machine)
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install --no-build-isolation -e ".[dev]"
+pip install -e ".[dev]"
 ```
 
-Copy `.env.example` to `.env` and customize `ASSISTANT_DATA_DIR` if you want data stored on another drive. Note: protected OS directories (e.g., `C:\Windows`, `C:\Program Files`, `/etc`, `/usr`) and drive roots are blocked by validation for safety.
+Optional: copy `.env.example` to `.env` to customize `ASSISTANT_API_TOKEN` or `ASSISTANT_DATA_DIR`.
 
-## Configuration Precedence (Highest to Lowest)
-1. Per-run overrides (`run_overrides`)
-2. CLI flags (`--data-dir`, etc.)
-3. Process environment variables (`ASSISTANT_*`, `OPENAI_API_KEY`, etc.)
-4. `.env` file
-5. User config file (`config.toml` or `config.json`)
-6. Built-in defaults
+---
 
-### Safe Runtime Reload vs Restart-Required Settings
-- **Hot-reloadable without restart:** `log_level`, `log_format`, `rate_limit_per_minute`, `llm_timeout_seconds`, `llm_max_retries`, `default_model`
-- **Restart-required:** `data_dir`, `config_file`, `db_filename`, `api_host`, `api_port`, `api_token`
-
-## Finding Logs & Observability Traces
-Run:
-```powershell
-assistant paths
-assistant runs
-```
-Observability records are written per run under:
-`<data_dir>/observability/<YYYY-MM-DD>/<run_id>/events.jsonl` and `summary.json`, with `<data_dir>/observability/latest_run.txt` pointing to the most recent run. Logs and traces include both ISO-8601 UTC timestamps (`timestamp`) and numeric UNIX epoch timestamps (`timestamp_unix`), and M3 FastAPI middleware (`asgi-correlation-id`) bridges HTTP request IDs directly into `run_id`.
-
-## Seed Data Conventions (from `seed_data_info.pdf`)
-- Synthetic persona/world for tests & M2+ seed loading: **Meera Iyer**, program manager at **Lumora Systems** (Bengaluru, `Asia/Kolkata`, reference dates in early March 2026, projects **Alpha** and **Beacon**).
-- Tests explicitly exercise mixed Hindi-English/UTF-8 snippets, `Asia/Kolkata` timezone math, and synthetic credential scrubbing without committing real user data.
-
-## Running Tests & Demonstrations (100% Offline)
+## 2. Run the Server & Test Manually in Swagger UI (`/docs`)
 
 ```powershell
-pytest
-python scripts/demo_m01.py
-python scripts/demo_m02.py
-python scripts/demo_m03.py
+.\.venv\Scripts\python.exe -m uvicorn main:app --reload
 ```
+
+1. Open **`http://127.0.0.1:8000/docs`**.
+2. Click **Authorize 🔒** (top right) and paste your token (`change-me-local-dev-token` by default, or your `.env` `ASSISTANT_API_TOKEN` — **without** typing `Bearer`).
+3. The database (`data/assistant.db`) is automatically migrated via **Alembic** and pre-loaded with synthetic Lumora Systems sample data (`seed-note-alpha-charter`, `seed-task-orion-signoff`, `seed-event-beacon-handover`).
+
+---
+
+## 3. Alembic Database Migrations
+
+```powershell
+.\.venv\Scripts\python.exe -m alembic current
+.\.venv\Scripts\python.exe -m alembic history
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m alembic downgrade -1
+```
+
+---
+
+## 4. Run Automated Offline Tests
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -v
+```
+All tests run offline against isolated `tmp_path` directories and never touch real user data or make network calls.

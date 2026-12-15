@@ -1,42 +1,32 @@
 # Python
 __pycache__/
 *.py[cod]
-*$py.class
 *.egg-info/
-.eggs/
-dist/
-build/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
 .venv/
 venv/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-htmlcov/
-.coverage
 
-# Secrets & local configuration (NEVER commit!)
+# Secrets
 .env
 .env.*
 !.env.example
-*.pem
-*.key
-secrets.*
 
-# Local user data, databases, logs, and observability traces
+# Local configuration and data
+config.toml
 /data/
+/logs/
 *.db
 *.db-wal
 *.db-shm
-*.sqlite
-*.sqlite3
-logs/
-observability/
-uploads_staging/
-backups/
-exports/
 
-# IDE / OS
+# IDE
 .vscode/
 .idea/
+
+# OS
 .DS_Store
 Thumbs.db
