@@ -123,7 +123,7 @@ class Settings:
     max_request_bytes: int = 1_048_576
     max_concurrent_jobs: int = 2
     max_upload_bytes: int = 10_485_760
-    llm_default_model: str = "openai:gpt-4o-mini"
+    llm_default_model: str = "anthropic:claude-haiku-5-5"
     llm_retry_count: int = 2
     llm_retry_backoff_seconds: float = 0.2
     llm_fallback_models: tuple[str, ...] = ()

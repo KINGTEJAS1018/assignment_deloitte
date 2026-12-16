@@ -1,6 +1,6 @@
 # Local Desktop Assistant (Milestones 1–5)
 
-A local-first personal assistant backend built strictly milestone-by-milestone (`SQLite` + `FastAPI` + `LangGraph` + `Anthropic Claude`).
+A local-first personal assistant backend built strictly milestone-by-milestone (`SQLite` + `FastAPI` + `LangGraph` + `Anthropic Claude Haiku 5.5`).
 
 ---
 
@@ -13,7 +13,7 @@ A local-first personal assistant backend built strictly milestone-by-milestone (
 | [`src/assistant/db/`](file:///D:/Projects/Assignment%20Deloitte/src/assistant/db/__init__.py) + [`alembic/`](file:///D:/Projects/Assignment%20Deloitte/alembic/env.py) | **M2** | Async SQLite (`aiosqlite` + SQLAlchemy 2.0), Alembic revisions (`0001`–`0005`), FTS5 unified search, version history, git-style merge, and TTL retention. |
 | [`src/assistant/services/`](file:///D:/Projects/Assignment%20Deloitte/src/assistant/services/__init__.py) | **M3** | Isolated business services: `TaskService`, `NoteService`, `CalendarService` (DST recurrence + clashes), `FileService` (workspace sandbox), and `EventHookBus`. |
 | [`src/assistant/jobs/`](file:///D:/Projects/Assignment%20Deloitte/src/assistant/jobs/__init__.py) | **M4** | Persistent priority `JobQueueService` (retries + `dead_letter`), DST-safe `SchedulerService` (`run_late`/`drop`/`merge`), `UploadService` (resumable + safety checks), `LiveProgressFeed`, and invalidation-safe `CacheService`. |
-| [`src/assistant/llm/`](file:///D:/Projects/Assignment%20Deloitte/src/assistant/llm/__init__.py) | **M5** | Single `LLMGateway` (Anthropic + OpenAI fallback + offline `mock`, USD cost tracking, secret scrubbing) and 4 LangGraph assistants (`general`, `personalised`, `calendar`, `task`). |
+| [`src/assistant/llm/`](file:///D:/Projects/Assignment%20Deloitte/src/assistant/llm/__init__.py) | **M5** | Single `LLMGateway` (Anthropic Claude Haiku 5.5 + offline `mock`, USD cost tracking, secret scrubbing) and 4 LangGraph assistants (`general`, `personalised`, `calendar`, `task`). |
 | [`src/assistant/api/`](file:///D:/Projects/Assignment%20Deloitte/src/assistant/api/app.py) | **M3–M5** | FastAPI `/api/v1` endpoints organized cleanly into 11 numbered Swagger sections with Bearer auth, `Idempotency-Key`, rate limits (`429`), SSE, and WebSocket streaming. |
 | [`tests/`](file:///D:/Projects/Assignment%20Deloitte/tests) | **M1–M5** | 100% offline pytest suite using isolated `tmp_path` SQLite DBs and zero live network/LLM calls. |
 
@@ -31,8 +31,7 @@ Open `.env` (or copy `.env.example` to `.env`) and set your Anthropic API key:
 
 ```env
 ASSISTANT_API_TOKEN=TejasKamble
-ASSISTANT_LLM_DEFAULT_MODEL=anthropic:claude-3-5-haiku
-ASSISTANT_LLM_FALLBACK_MODELS=anthropic:claude-sonnet-4-20250514
+ASSISTANT_LLM_DEFAULT_MODEL=anthropic:claude-haiku-5-5
 ANTHROPIC_API_KEY=sk-ant-...
 ```
 

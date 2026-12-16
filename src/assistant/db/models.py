@@ -262,7 +262,7 @@ class LLMModelRow(Base):
     tier: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
     input_cost_per_1k: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     output_cost_per_1k: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
-    api_key_env_var: Mapped[str] = mapped_column(String(128), default="OPENAI_API_KEY", nullable=False)
+    api_key_env_var: Mapped[str] = mapped_column(String(128), default="ANTHROPIC_API_KEY", nullable=False)
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

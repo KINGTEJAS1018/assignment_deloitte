@@ -25,7 +25,7 @@ def upgrade() -> None:
         sa.Column("tier", sa.Integer, nullable=False, server_default="2"),
         sa.Column("input_cost_per_1k", sa.Float, nullable=False, server_default="0.0"),
         sa.Column("output_cost_per_1k", sa.Float, nullable=False, server_default="0.0"),
-        sa.Column("api_key_env_var", sa.String(128), nullable=False, server_default="OPENAI_API_KEY"),
+        sa.Column("api_key_env_var", sa.String(128), nullable=False, server_default="ANTHROPIC_API_KEY"),
         sa.Column("is_enabled", sa.Boolean, nullable=False, server_default="1"),
         sa.Column("is_default", sa.Boolean, nullable=False, server_default="0"),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),

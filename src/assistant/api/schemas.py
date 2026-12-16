@@ -217,13 +217,13 @@ class LLMModelUpsert(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
-                "id": "openai:gpt-4o",
-                "provider": "openai",
-                "model_name": "gpt-4o",
-                "tier": 3,
-                "input_cost_per_1k": 0.0025,
-                "output_cost_per_1k": 0.01,
-                "api_key_env_var": "OPENAI_API_KEY",
+                "id": "anthropic:claude-haiku-5-5",
+                "provider": "anthropic",
+                "model_name": "claude-haiku-5-5",
+                "tier": 1,
+                "input_cost_per_1k": 0.0008,
+                "output_cost_per_1k": 0.004,
+                "api_key_env_var": "ANTHROPIC_API_KEY",
                 "is_enabled": True,
             }
         }
@@ -232,15 +232,15 @@ class LLMModelUpsert(BaseModel):
     id: str = Field(min_length=1, max_length=128)
     provider: str = Field(min_length=1, max_length=64)
     model_name: str = Field(min_length=1, max_length=128)
-    tier: int = Field(default=2, ge=1, le=5)
+    tier: int = Field(default=1, ge=1, le=5)
     input_cost_per_1k: float = Field(default=0.0, ge=0.0)
     output_cost_per_1k: float = Field(default=0.0, ge=0.0)
-    api_key_env_var: str = Field(default="OPENAI_API_KEY", max_length=128)
+    api_key_env_var: str = Field(default="ANTHROPIC_API_KEY", max_length=128)
     is_enabled: bool = True
 
 
 class LLMDefaultModelRequest(BaseModel):
-    model_config = ConfigDict(json_schema_extra={"example": {"model_id": "anthropic:claude-3-5-haiku"}})
+    model_config = ConfigDict(json_schema_extra={"example": {"model_id": "anthropic:claude-haiku-5-5"}})
 
     model_id: str = Field(min_length=1, max_length=128)
 
@@ -251,7 +251,7 @@ class LLMSettingsPatch(BaseModel):
             "example": {
                 "llm_retry_count": 2,
                 "llm_retry_backoff_seconds": 0.2,
-                "llm_fallback_models": ["anthropic:claude-sonnet-4-20250514"],
+                "llm_fallback_models": [],
                 "llm_fallback_on": ["timeout", "rate_limit", "server_error", "auth_error", "invalid_output"],
             }
         }
@@ -269,7 +269,7 @@ class AssistantChatRequest(BaseModel):
             "example": {
                 "assistant": "general",
                 "message": "Hello! Remember my name is Diego.",
-                "model_id": "anthropic:claude-3-5-haiku",
+                "model_id": "anthropic:claude-haiku-5-5",
             }
         }
     )

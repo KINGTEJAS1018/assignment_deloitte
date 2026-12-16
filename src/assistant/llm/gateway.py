@@ -14,7 +14,6 @@ from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from langchain_openai import ChatOpenAI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -33,59 +32,15 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_CATALOG: tuple[dict[str, Any], ...] = (
     {
-        "id": "openai:gpt-4o-mini",
-        "provider": "openai",
-        "model_name": "gpt-4o-mini",
-        "tier": 1,
-        "input_cost_per_1k": 0.00015,
-        "output_cost_per_1k": 0.0006,
-        "api_key_env_var": "OPENAI_API_KEY",
-        "is_enabled": True,
-        "is_default": True,
-    },
-    {
-        "id": "openai:gpt-4o",
-        "provider": "openai",
-        "model_name": "gpt-4o",
-        "tier": 3,
-        "input_cost_per_1k": 0.0025,
-        "output_cost_per_1k": 0.01,
-        "api_key_env_var": "OPENAI_API_KEY",
-        "is_enabled": True,
-        "is_default": False,
-    },
-    {
-        "id": "openai:o3",
-        "provider": "openai",
-        "model_name": "o3",
-        "tier": 5,
-        "input_cost_per_1k": 0.01,
-        "output_cost_per_1k": 0.04,
-        "api_key_env_var": "OPENAI_API_KEY",
-        "is_enabled": True,
-        "is_default": False,
-    },
-    {
-        "id": "anthropic:claude-3-5-haiku",
+        "id": "anthropic:claude-haiku-5-5",
         "provider": "anthropic",
-        "model_name": "claude-3-5-haiku-latest",
-        "tier": 2,
+        "model_name": "claude-haiku-5-5",
+        "tier": 1,
         "input_cost_per_1k": 0.0008,
         "output_cost_per_1k": 0.004,
         "api_key_env_var": "ANTHROPIC_API_KEY",
         "is_enabled": True,
-        "is_default": False,
-    },
-    {
-        "id": "anthropic:claude-sonnet-4-20250514",
-        "provider": "anthropic",
-        "model_name": "claude-sonnet-4-20250514",
-        "tier": 3,
-        "input_cost_per_1k": 0.003,
-        "output_cost_per_1k": 0.015,
-        "api_key_env_var": "ANTHROPIC_API_KEY",
-        "is_enabled": True,
-        "is_default": False,
+        "is_default": True,
     },
     {
         "id": "mock:echo-mini",
@@ -201,32 +156,24 @@ class ModelRegistryService:
     async def seed_defaults(self) -> None:
         async with self._sessions() as sess:
             rows = (await sess.execute(select(LLMModelRow))).scalars().all()
-            existing_by_id = {r.id: r for r in rows}
+            if rows:
+                return
             default_id = self._settings.current.llm_default_model
-            has_default = any(r.is_default for r in rows)
-            changed = False
             for item in DEFAULT_CATALOG:
-                existing = existing_by_id.get(item["id"])
-                if existing is not None:
-                    if existing.id == "anthropic:claude-3-5-haiku" and existing.model_name == "claude-3-5-haiku":
-                        existing.model_name = item["model_name"]
-                        changed = True
-                    continue
-                row = LLMModelRow(
-                    id=item["id"],
-                    provider=item["provider"],
-                    model_name=item["model_name"],
-                    tier=item["tier"],
-                    input_cost_per_1k=item["input_cost_per_1k"],
-                    output_cost_per_1k=item["output_cost_per_1k"],
-                    api_key_env_var=item["api_key_env_var"],
-                    is_enabled=item["is_enabled"],
-                    is_default=(not has_default and item["id"] == default_id),
+                sess.add(
+                    LLMModelRow(
+                        id=item["id"],
+                        provider=item["provider"],
+                        model_name=item["model_name"],
+                        tier=item["tier"],
+                        input_cost_per_1k=item["input_cost_per_1k"],
+                        output_cost_per_1k=item["output_cost_per_1k"],
+                        api_key_env_var=item["api_key_env_var"],
+                        is_enabled=item["is_enabled"],
+                        is_default=(item["id"] == default_id),
+                    )
                 )
-                sess.add(row)
-                changed = True
-            if changed:
-                await sess.commit()
+            await sess.commit()
 
     def is_available(self, row: LLMModelRow) -> tuple[bool, str | None]:
         if not row.is_enabled:
@@ -283,7 +230,7 @@ class ModelRegistryService:
         tier: int = 2,
         input_cost_per_1k: float = 0.0,
         output_cost_per_1k: float = 0.0,
-        api_key_env_var: str = "OPENAI_API_KEY",
+        api_key_env_var: str = "ANTHROPIC_API_KEY",
         is_enabled: bool = True,
     ) -> dict[str, Any]:
         await self.seed_defaults()
@@ -385,7 +332,7 @@ class LLMGateway:
 
     def _scrub_secrets(self, text: str) -> str:
         cleaned = redact_sensitive_data(text)
-        secret_vars = {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY"}
+        secret_vars = {"ANTHROPIC_API_KEY"}
         for name in list(os.environ):
             if name.endswith("_API_KEY") or name.endswith("_SECRET") or name in secret_vars:
                 val = os.environ.get(name, "").strip()
@@ -408,8 +355,6 @@ class LLMGateway:
             raise ConfigurationError(
                 f"Missing API key environment variable '{env_var}' for provider '{row.provider}'."
             )
-        if provider == "openai":
-            return ChatOpenAI(model=row.model_name, api_key=api_key, max_retries=0)
         if provider == "anthropic":
             return ChatAnthropic(model=row.model_name, api_key=api_key, max_retries=0)
         raise ConfigurationError(

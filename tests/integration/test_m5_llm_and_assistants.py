@@ -61,9 +61,7 @@ class ScriptedChatModel(BaseChatModel):
 
 
 def _build_m5_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
 
     data_dir = tmp_path / "data"
     ws = data_dir / "workspace"
@@ -127,8 +125,12 @@ def test_default_model_validation_warnings_and_no_secret_leak(
     client: TestClient = env["client"]
     h = env["headers"]
     try:
-        # Missing OPENAI_API_KEY blocks switching default to openai:gpt-4o
-        blocked = client.put("/api/v1/llm/default-model", headers=h, json={"model_id": "openai:gpt-4o"})
+        # Missing ANTHROPIC_API_KEY blocks switching default to anthropic:claude-haiku-5-5
+        blocked = client.put(
+            "/api/v1/llm/default-model",
+            headers=h,
+            json={"model_id": "anthropic:claude-haiku-5-5"},
+        )
         assert blocked.status_code == 400
         assert blocked.json()["code"] == "model_unavailable"
 
@@ -146,10 +148,31 @@ def test_default_model_validation_warnings_and_no_secret_leak(
         blocked2 = client.put("/api/v1/llm/default-model", headers=h, json={"model_id": "mock:disabled"})
         assert blocked2.status_code == 400
 
-        # Setting API key unlocks openai:gpt-4o, with tier + cost warnings
-        secret = "sk-test-super-secret-value-12345"
-        monkeypatch.setenv("OPENAI_API_KEY", secret)
-        switched = client.put("/api/v1/llm/default-model", headers=h, json={"model_id": "openai:gpt-4o"})
+        # Setting ANTHROPIC_API_KEY unlocks haiku-5-5; upgrading to stronger/costlier model emits warnings
+        secret = "sk-ant-test-super-secret-value-12345"
+        monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
+        haiku_switch = client.put(
+            "/api/v1/llm/default-model",
+            headers=h,
+            json={"model_id": "anthropic:claude-haiku-5-5"},
+        )
+        assert haiku_switch.status_code == 200
+
+        client.post(
+            "/api/v1/llm/models",
+            headers=h,
+            json={
+                "id": "mock:strong-pro",
+                "provider": "mock",
+                "model_name": "strong-pro",
+                "tier": 3,
+                "input_cost_per_1k": 0.005,
+                "output_cost_per_1k": 0.02,
+                "api_key_env_var": "",
+                "is_enabled": True,
+            },
+        )
+        switched = client.put("/api/v1/llm/default-model", headers=h, json={"model_id": "mock:strong-pro"})
         assert switched.status_code == 200
         warnings = switched.json()["warnings"]
         assert any("stronger" in w for w in warnings)
@@ -171,25 +194,25 @@ def test_retries_cross_provider_fallback_cost_and_exhausted_error(
     client: TestClient = env["client"]
     h = env["headers"]
     registry: ModelRegistryService = env["registry"]
-    secret = "sk-test-super-secret-value-98765"
-    monkeypatch.setenv("OPENAI_API_KEY", secret)
+    secret = "sk-ant-test-super-secret-value-98765"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
 
     try:
-        failing_openai = ScriptedChatModel(
-            name_label="fail-openai",
+        failing_haiku = ScriptedChatModel(
+            name_label="fail-haiku",
             outcomes=[TimeoutError(f"upstream timed out using key {secret}")],
         )
-        good_anthropic = ScriptedChatModel(
-            name_label="good-claude",
+        good_fallback = ScriptedChatModel(
+            name_label="good-fallback",
             outcomes=[
                 AIMessage(
-                    content="Recovered via Anthropic fallback.",
+                    content="Recovered via fallback.",
                     usage_metadata={"input_tokens": 100, "output_tokens": 50, "total_tokens": 150},
                 )
             ],
         )
-        registry.register_mock_model("openai:gpt-4o-mini", failing_openai)
-        registry.register_mock_model("anthropic:claude-3-5-haiku", good_anthropic)
+        registry.register_mock_model("anthropic:claude-haiku-5-5", failing_haiku)
+        registry.register_mock_model("mock:echo-mini", good_fallback)
 
         patch = client.patch(
             "/api/v1/llm/settings",
@@ -197,7 +220,7 @@ def test_retries_cross_provider_fallback_cost_and_exhausted_error(
             json={
                 "llm_retry_count": 2,
                 "llm_retry_backoff_seconds": 0.0,
-                "llm_fallback_models": ["anthropic:claude-3-5-haiku"],
+                "llm_fallback_models": ["mock:echo-mini"],
             },
         )
         assert patch.status_code == 200
@@ -209,10 +232,10 @@ def test_retries_cross_provider_fallback_cost_and_exhausted_error(
         )
         assert res.status_code == 200
         body = res.json()
-        assert body["model_used"] == "anthropic:claude-3-5-haiku"
-        assert body["provider"] == "anthropic"
-        assert body["attempts"] == 4  # 3 openai tries + 1 anthropic success
-        assert body["cost_usd"] == pytest.approx(0.00028)
+        assert body["model_used"] == "mock:echo-mini"
+        assert body["provider"] == "mock"
+        assert body["attempts"] == 4  # 3 primary tries + 1 fallback success
+        assert body["cost_usd"] == pytest.approx(0.00002)
 
         usage = client.get("/api/v1/llm/usage", headers=h).json()
         assert len(usage) == 4
@@ -223,12 +246,12 @@ def test_retries_cross_provider_fallback_cost_and_exhausted_error(
         summary = client.get("/api/v1/llm/usage/summary", headers=h).json()
         assert summary["total_calls"] == 4
         assert summary["failed_calls"] == 3
-        assert summary["total_cost_usd"] == pytest.approx(0.00028)
+        assert summary["total_cost_usd"] == pytest.approx(0.00002)
 
         # Now make fallback fail too -> distinct ExhaustedFallbacksError (503)
         registry.register_mock_model(
-            "anthropic:claude-3-5-haiku",
-            ScriptedChatModel(name_label="fail-claude", outcomes=[RuntimeError(f"503 server error {secret}")]),
+            "mock:echo-mini",
+            ScriptedChatModel(name_label="fail-fallback", outcomes=[RuntimeError(f"503 server error {secret}")]),
         )
         exhausted = client.post(
             "/api/v1/assistants/chat",
@@ -469,7 +492,7 @@ def test_anthropic_provider_wiring_and_no_secret_leak(
         blocked = client.put(
             "/api/v1/llm/default-model",
             headers=h,
-            json={"model_id": "anthropic:claude-3-5-haiku"},
+            json={"model_id": "anthropic:claude-haiku-5-5"},
         )
         assert blocked.status_code == 400
         assert blocked.json()["code"] == "model_unavailable"
@@ -480,13 +503,13 @@ def test_anthropic_provider_wiring_and_no_secret_leak(
         switched = client.put(
             "/api/v1/llm/default-model",
             headers=h,
-            json={"model_id": "anthropic:claude-3-5-haiku"},
+            json={"model_id": "anthropic:claude-haiku-5-5"},
         )
         assert switched.status_code == 200
-        row = asyncio.run(registry.get_model_row("anthropic:claude-3-5-haiku"))
+        row = asyncio.run(registry.get_model_row("anthropic:claude-haiku-5-5"))
         chat_model = gateway._build_chat_model(row)
         assert isinstance(chat_model, ChatAnthropic)
-        assert chat_model.model == "claude-3-5-haiku-latest"
+        assert chat_model.model == "claude-haiku-5-5"
         assert ant_secret not in client.get("/api/v1/llm/models", headers=h).text
         assert gateway._scrub_secrets(f"Anthropic error with {ant_secret}") == "Anthropic error with [REDACTED]"
     finally:
