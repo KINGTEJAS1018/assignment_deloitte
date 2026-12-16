@@ -28,8 +28,12 @@ from assistant.api.schemas import (
     LLMModelUpdate,
     LLMModelUpsert,
     LLMSettingsPatch,
+    MeetingAnalyzeRequest,
+    MemoryFactCreate,
     NoteCreate,
     NoteUpdate,
+    RagAskRequest,
+    RagIndexRequest,
     ScheduleCreate,
     TaskCreate,
     TaskUpdate,
@@ -49,6 +53,7 @@ from assistant.jobs import (
 from assistant.llm import AssistantOrchestrator, LLMGateway, ModelRegistryService
 from assistant.logging_setup import redact_sensitive_data
 from assistant.observability import RunTracker
+from assistant.rag import KnowledgeService
 from assistant.services import (
     CalendarService,
     EventHookBus,
@@ -57,6 +62,7 @@ from assistant.services import (
     TaskService,
     WorkspaceBoundary,
 )
+from assistant.workflows import MeetingAnalyzerService, MemoryControlService
 
 _REQUEST_ID: ContextVar[str] = ContextVar("assistant_request_id", default="")
 _BEARER = HTTPBearer(auto_error=False)
@@ -90,6 +96,7 @@ _OPENAPI_TAGS = [
     {"name": "6. M4 Jobs, Realtime & Cache", "description": "Streaming (SSE/WS), feed history, jobs, schedules, uploads, hooks & briefing cache."},
     {"name": "7. M5 LLM Gateway", "description": "Providers, models/pricing, default validation/warnings, retries/fallback & cost usage."},
     {"name": "8. M5 Assistants", "description": "LangGraph assistants (general, personalised, calendar, task), conversations & memory facts."},
+    {"name": "9. M6 & M7 Prototype", "description": "Minimal RAG Q&A, durable LangGraph meeting workflow & user-controlled long-term memory."},
 ]
 
 
@@ -108,11 +115,14 @@ def create_app(
     model_registry: ModelRegistryService | None = None,
     llm_gateway: LLMGateway | None = None,
     orchestrator: AssistantOrchestrator | None = None,
+    knowledge_service: KnowledgeService | None = None,
+    meeting_analyzer: MeetingAnalyzerService | None = None,
+    memory_control: MemoryControlService | None = None,
     lifespan: Any = None,
 ) -> FastAPI:
-    """Create the FastAPI application with M1-M5 layers wired cleanly."""
+    """Create the FastAPI application with M1-M7 prototype layers wired cleanly."""
     app = FastAPI(
-        title="Local Desktop Assistant API (Milestones 1–5)",
+        title="Local Desktop Assistant API (Milestones 1–7 Prototype)",
         version="v1",
         openapi_tags=_OPENAPI_TAGS,
         description=(
@@ -143,6 +153,14 @@ def create_app(
     assistant_svc = orchestrator or AssistantOrchestrator(
         gateway_svc, repo, cal_svc, task_svc, note_svc
     )
+    resolved_db = Path(db_path) if db_path is not None else (settings_manager.current.data_dir / "assistant.db")
+    rag_svc = knowledge_service or KnowledgeService(
+        repo._sessions, boundary, gateway_svc, feed=progress_feed
+    )
+    meeting_svc = meeting_analyzer or MeetingAnalyzerService(
+        resolved_db, gateway_svc, task_svc, feed=progress_feed
+    )
+    memory_svc = memory_control or MemoryControlService(repo._sessions)
 
     def _error_json(http_status: int, code: str, message: str, details: dict[str, Any] | None = None) -> JSONResponse:
         token = settings_manager.current.api_token
@@ -685,5 +703,43 @@ def create_app(
     @app.get("/api/v1/memory-facts", tags=["8. M5 Assistants"], summary="List saved user preferences", dependencies=[Depends(_require_auth)])
     async def list_memory_facts(subject: str | None = Query(default=None)) -> list[dict[str, Any]]:
         return await repo.list_memory_facts(subject=subject)
+
+    # ------------------------------------------------------------------
+    # 9. M6 & M7 Prototype (Minimal RAG, Durable Workflow & Memory)
+    # ------------------------------------------------------------------
+    @app.post("/api/v1/rag/index", tags=["9. M6 & M7 Prototype"], summary="Incrementally index workspace documents", dependencies=[Depends(_require_auth)])
+    async def rag_index(body: RagIndexRequest) -> dict[str, Any]:
+        return await rag_svc.index_folder(body.folder)
+
+    @app.post("/api/v1/rag/ask", tags=["9. M6 & M7 Prototype"], summary="Ask a cited question over indexed documents", dependencies=[Depends(_require_auth)])
+    async def rag_ask(body: RagAskRequest) -> dict[str, Any]:
+        return await rag_svc.ask(body.question, top_k=body.top_k, model_id=body.model_id)
+
+    @app.post("/api/v1/workflows/meeting-analyze", tags=["9. M6 & M7 Prototype"], summary="Run durable LangGraph meeting notes analyzer", dependencies=[Depends(_require_auth)])
+    async def analyze_meeting(body: MeetingAnalyzeRequest) -> dict[str, Any]:
+        return await meeting_svc.analyze(
+            transcript=body.transcript, thread_id=body.thread_id, model_id=body.model_id
+        )
+
+    @app.get("/api/v1/workflows/runs/{thread_id}", tags=["9. M6 & M7 Prototype"], summary="Inspect persisted LangGraph workflow checkpoints", dependencies=[Depends(_require_auth)])
+    async def inspect_workflow_run(thread_id: str) -> dict[str, Any]:
+        return await meeting_svc.get_run_history(thread_id)
+
+    @app.post("/api/v1/memory-facts", tags=["9. M6 & M7 Prototype"], summary="Save long-term memory fact (dedupes & flags conflicts)", dependencies=[Depends(_require_auth)], status_code=status.HTTP_201_CREATED)
+    async def save_memory_fact(body: MemoryFactCreate) -> dict[str, Any]:
+        return await memory_svc.remember(
+            subject=body.subject,
+            fact_text=body.fact_text,
+            source=body.source,
+            confidence=body.confidence,
+        )
+
+    @app.get("/api/v1/memory-facts/{fact_id}/why", tags=["9. M6 & M7 Prototype"], summary="Explain provenance & confidence of a memory fact", dependencies=[Depends(_require_auth)])
+    async def explain_memory_fact(fact_id: str) -> dict[str, Any]:
+        return await memory_svc.explain(fact_id)
+
+    @app.delete("/api/v1/memory-facts/{fact_id}", tags=["9. M6 & M7 Prototype"], summary="Forget a saved memory fact", dependencies=[Depends(_require_auth)])
+    async def forget_memory_fact(fact_id: str) -> dict[str, Any]:
+        return await memory_svc.forget(fact_id)
 
     return app

@@ -293,3 +293,61 @@ class AssistantChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=10000)
     conversation_id: str | None = None
     model_id: str | None = None
+
+
+class RagIndexRequest(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"example": {"folder": "."}})
+
+    folder: str = Field(default=".", min_length=1, max_length=500)
+
+
+class RagAskRequest(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "question": "What is the vendor cap for the Orion warehouse cutover?",
+                "top_k": 4,
+            }
+        }
+    )
+
+    question: str = Field(min_length=1, max_length=2000)
+    top_k: int = Field(default=4, ge=1, le=20)
+    model_id: str | None = None
+
+
+class MeetingAnalyzeRequest(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "thread_id": "demo-meeting-1",
+                "transcript": (
+                    "Meera: Today we finalize Orion warehouse cutover.\n"
+                    "Raj: Action: Prepare vendor cap sheet before Friday.\n"
+                    "Meera: Action: Review Beacon pilot checklist."
+                ),
+            }
+        }
+    )
+
+    transcript: str = Field(min_length=1, max_length=20000)
+    thread_id: str | None = None
+    model_id: str | None = None
+
+
+class MemoryFactCreate(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "subject": "meeting_preference",
+                "fact_text": "Never schedule external vendor calls on Fridays.",
+                "source": "user",
+                "confidence": 0.95,
+            }
+        }
+    )
+
+    subject: str = Field(min_length=1, max_length=250)
+    fact_text: str = Field(min_length=1, max_length=2000)
+    source: str = Field(default="user", min_length=1, max_length=128)
+    confidence: float = Field(default=0.9, ge=0.0, le=1.0)

@@ -68,7 +68,7 @@ def test_auth_and_system_info(api_env: dict) -> None:
     assert client.get("/api/v1/tasks").status_code == 403
     info = client.get("/api/v1/system/info", headers=api_env["headers"])
     assert info.status_code == 200
-    assert info.json()["alembic_revision"] == "0005"
+    assert info.json()["alembic_revision"] == "0006"
 
 
 def test_workspace_boundary_blocks_escape(api_env: dict) -> None:
