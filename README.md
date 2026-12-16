@@ -4,6 +4,7 @@ A clean, local-first Python backend built milestone-by-milestone following the a
 - **M1:** Settings precedence, atomic runtime reload, protected OS folder guard, redacted JSON logs, and local run observability (`runs.jsonl`).
 - **M2:** Async SQLite (`aiosqlite` + SQLAlchemy 2.0), **Alembic** migrations, unified **FTS5** search, change history & restore, git-style concurrent merge, soft deletion, and TTL retention rules.
 - **M3:** Isolated service layer, user-defined workspace file boundary, FastAPI `/api/v1` API with Swagger UI **Authorize 🔒**, idempotency keys, DST-safe recurring events + clash hints, rate/size limits, and event hooks.
+- **M4:** Non-blocking concurrency (`max_concurrent_jobs`), SSE & WebSocket streaming with client cancellation, SQLite persistent priority job queue (exponential backoff + `dead_letter`), missed-job scheduler (`run_late`/`drop`/`merge`), resumable safety-checked uploads, unified live progress feed, and invalidation-safe caching.
 
 ---
 

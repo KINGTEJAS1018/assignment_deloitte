@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -17,9 +18,16 @@ from assistant.db import (
     upgrade_db,
 )
 from assistant.db.seed import load_lumora_seed_data
+from assistant.jobs import (
+    CacheService,
+    JobQueueService,
+    LiveProgressFeed,
+    SchedulerService,
+    UploadService,
+)
 from assistant.logging_setup import configure_logging
 from assistant.observability import RunTracker
-from assistant.services import EventHookBus
+from assistant.services import EventHookBus, WorkspaceBoundary
 
 
 def _read_dotenv(path: Path) -> dict[str, str]:
@@ -37,7 +45,7 @@ def _read_dotenv(path: Path) -> dict[str, str]:
 
 
 def create_default_app() -> FastAPI:
-    """Wire M1 settings/observability, M2 async SQLite + Alembic, and M3 FastAPI."""
+    """Wire M1 settings/observability, M2 async SQLite + Alembic, M3 API, and M4 worker."""
     env = {**_read_dotenv(Path(".env")), **os.environ}
     env.setdefault("ASSISTANT_DATA_DIR", str(Path("./data").resolve()))
 
@@ -57,18 +65,40 @@ def create_default_app() -> FastAPI:
     upgrade_db(db_path)
 
     engine = create_database_engine(db_path)
-    repo = AssistantRepository(create_session_factory(engine))
+    session_factory = create_session_factory(engine)
+    repo = AssistantRepository(session_factory)
     hooks = EventHookBus(repo)
     hooks.register(
         "local_logger",
         lambda event_type, payload: logger.info("Hook %s: %s", event_type, payload),
     )
 
+    feed = LiveProgressFeed()
+    job_queue = JobQueueService(session_factory, mgr, feed, tracker)
+    scheduler = SchedulerService(session_factory, job_queue, feed)
+    boundary = WorkspaceBoundary(settings.allowed_workspaces)
+    uploads = UploadService(session_factory, boundary, mgr, feed)
+    cache = CacheService(session_factory)
+
+    async def _worker_loop() -> None:
+        while True:
+            with suppress(Exception):
+                await scheduler.tick()
+                await job_queue.run_pending_once()
+            await asyncio.sleep(1.0)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         await load_lumora_seed_data(repo)
-        yield
-        await engine.dispose()
+        await job_queue.recover_interrupted()
+        worker_task = asyncio.create_task(_worker_loop())
+        try:
+            yield
+        finally:
+            worker_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker_task
+            await engine.dispose()
 
     return create_app(
         mgr,
@@ -76,6 +106,11 @@ def create_default_app() -> FastAPI:
         db_path=db_path,
         hooks=hooks,
         tracker=tracker,
+        feed=feed,
+        job_queue=job_queue,
+        scheduler=scheduler,
+        uploads=uploads,
+        cache=cache,
         lifespan=lifespan,
     )
 

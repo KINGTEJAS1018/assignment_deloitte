@@ -97,6 +97,8 @@ class Settings:
     allowed_workspaces: tuple[Path, ...] = ()
     rate_limit_per_minute: int = 120
     max_request_bytes: int = 1_048_576
+    max_concurrent_jobs: int = 2
+    max_upload_bytes: int = 10_485_760
 
     @classmethod
     def from_sources(
@@ -136,6 +138,8 @@ class Settings:
             "ASSISTANT_ALLOWED_WORKSPACES": "allowed_workspaces",
             "ASSISTANT_RATE_LIMIT_PER_MINUTE": "rate_limit_per_minute",
             "ASSISTANT_MAX_REQUEST_BYTES": "max_request_bytes",
+            "ASSISTANT_MAX_CONCURRENT_JOBS": "max_concurrent_jobs",
+            "ASSISTANT_MAX_UPLOAD_BYTES": "max_upload_bytes",
         }
         for env_key in env:
             if env_key.startswith("ASSISTANT_") and env_key not in env_mapping:
@@ -224,6 +228,18 @@ class Settings:
             minimum=512,
             maximum=50_000_000,
         )
+        max_jobs = _parse_int(
+            values["max_concurrent_jobs"],
+            "max_concurrent_jobs",
+            minimum=1,
+            maximum=64,
+        )
+        max_upload = _parse_int(
+            values["max_upload_bytes"],
+            "max_upload_bytes",
+            minimum=1024,
+            maximum=500_000_000,
+        )
 
         return cls(
             app_name=app_name.strip(),
@@ -237,6 +253,8 @@ class Settings:
             allowed_workspaces=allowed_workspaces,
             rate_limit_per_minute=rate_limit,
             max_request_bytes=max_bytes,
+            max_concurrent_jobs=max_jobs,
+            max_upload_bytes=max_upload,
         )
 
 
@@ -249,6 +267,8 @@ class SettingsManager:
             "observability_enabled",
             "rate_limit_per_minute",
             "max_request_bytes",
+            "max_concurrent_jobs",
+            "max_upload_bytes",
         }
     )
 

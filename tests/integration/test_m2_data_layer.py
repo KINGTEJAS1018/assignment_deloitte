@@ -48,7 +48,7 @@ def test_alembic_upgrade_downgrade_and_backfill(tmp_path: Path) -> None:
 
     assert downgrade_db(db_path, "0001") == "0001"
     assert current_revision(db_path) == "0001"
-    assert upgrade_db(db_path, "head") == "0003"
+    assert upgrade_db(db_path, "head") == "0004"
 
 
 @pytest.mark.asyncio

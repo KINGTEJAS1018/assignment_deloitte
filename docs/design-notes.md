@@ -15,3 +15,10 @@
 - Transport-agnostic `WorkspaceBoundary` + `FileService`, `EventHookBus`, `TaskService`, `NoteService`, and `CalendarService` (DST-safe `ZoneInfo` recurrence expansion, `exdates`, `overrides`, `find_clashes`).
 - FastAPI `/api/v1/*` routes enforce `HTTPBearer` token auth (enabling Swagger UI **Authorize 🔒**), SQLite-persisted `Idempotency-Key`, sliding-window rate limits (`429`), request size limits (`413`), scrubbed error responses, and `X-Request-ID` → `RunTracker` correlation.
 - Root `main.py` runs `uvicorn main:app --reload`, auto-runs Alembic `upgrade head`, and seeds synthetic Lumora Systems sample data when empty for immediate manual evaluation.
+
+## Milestone 4: Concurrent Work, Streaming & Background Jobs (`src/assistant/jobs/`)
+- **Concurrency & Persistence (`queue.py`):** SQLite-backed `background_jobs` and `scheduled_jobs` (Alembic `0004`) survive restarts (`recover_interrupted()`), run in priority order capped by `asyncio.Semaphore(max_concurrent_jobs)`, retry failures with exponential backoff, move exhausted jobs to `dead_letter`, and log every attempt through M1 `RunTracker`.
+- **Schedules & Missed-Job Policies (`SchedulerService`):** Supports one-off and recurring reminders / daily briefings in IANA `ZoneInfo` across DST transitions with `run_late`, `drop`, and `merge` catch-up policies.
+- **Streaming & Live Progress Feed (`feed.py`, `api/app.py`):** SSE (`/api/v1/stream/text`, `/api/v1/feed`) and WebSocket (`/api/v1/ws/stream`) support bit-by-bit streaming with mid-stream client cancellation plus a single live progress feed across jobs, uploads, and streams.
+- **Resumable Safety-Checked Uploads (`uploads.py`):** Chunked uploads (`init`, `chunk`, `finalize`, `cancel`) resume by byte offset, verify paths via M3 `WorkspaceBoundary`, reject spoofed executables/invalid PDF/UTF-8 payloads, and support cancellable long imports.
+- **Invalidation-Safe Cache (`cache.py`):** `CacheService` stores TTL responses tagged with a SQLite mutation epoch (`notes`/`tasks`/`events` count + latest `updated_at`), ensuring `/api/v1/briefing` hits cache when unchanged and refreshes automatically after any write.
