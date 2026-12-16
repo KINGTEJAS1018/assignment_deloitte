@@ -3,7 +3,7 @@ from __future__ import annotations
 import difflib
 import os
 import tomllib
-from dataclasses import dataclass, fields
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from threading import RLock
 from typing import Any, Mapping
@@ -76,6 +76,30 @@ def _parse_int(value: Any, field_name: str, *, minimum: int, maximum: int) -> in
     return parsed
 
 
+def _parse_float(value: Any, field_name: str, *, minimum: float, maximum: float) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ConfigurationError(f"{field_name} must be a number.") from exc
+    if parsed < minimum or parsed > maximum:
+        raise ConfigurationError(f"{field_name} must be between {minimum} and {maximum}.")
+    return parsed
+
+
+def _parse_str_tuple(value: Any, field_name: str) -> tuple[str, ...]:
+    if isinstance(value, str):
+        parts = [p.strip() for p in value.replace(";", ",").split(",") if p.strip()]
+        return tuple(parts)
+    if isinstance(value, (list, tuple, set)):
+        out: list[str] = []
+        for item in value:
+            if not isinstance(item, str) or not item.strip():
+                raise ConfigurationError(f"{field_name} items must be non-empty strings.")
+            out.append(item.strip())
+        return tuple(out)
+    raise ConfigurationError(f"{field_name} must be a list or comma-separated string.")
+
+
 @dataclass(frozen=True)
 class Settings:
     """
@@ -99,6 +123,17 @@ class Settings:
     max_request_bytes: int = 1_048_576
     max_concurrent_jobs: int = 2
     max_upload_bytes: int = 10_485_760
+    llm_default_model: str = "openai:gpt-4o-mini"
+    llm_retry_count: int = 2
+    llm_retry_backoff_seconds: float = 0.2
+    llm_fallback_models: tuple[str, ...] = ()
+    llm_fallback_on: tuple[str, ...] = (
+        "timeout",
+        "rate_limit",
+        "server_error",
+        "auth_error",
+        "invalid_output",
+    )
 
     @classmethod
     def from_sources(
@@ -140,6 +175,11 @@ class Settings:
             "ASSISTANT_MAX_REQUEST_BYTES": "max_request_bytes",
             "ASSISTANT_MAX_CONCURRENT_JOBS": "max_concurrent_jobs",
             "ASSISTANT_MAX_UPLOAD_BYTES": "max_upload_bytes",
+            "ASSISTANT_LLM_DEFAULT_MODEL": "llm_default_model",
+            "ASSISTANT_LLM_RETRY_COUNT": "llm_retry_count",
+            "ASSISTANT_LLM_RETRY_BACKOFF_SECONDS": "llm_retry_backoff_seconds",
+            "ASSISTANT_LLM_FALLBACK_MODELS": "llm_fallback_models",
+            "ASSISTANT_LLM_FALLBACK_ON": "llm_fallback_on",
         }
         for env_key in env:
             if env_key.startswith("ASSISTANT_") and env_key not in env_mapping:
@@ -240,6 +280,22 @@ class Settings:
             minimum=1024,
             maximum=500_000_000,
         )
+        llm_default_model = values["llm_default_model"]
+        if not isinstance(llm_default_model, str) or not llm_default_model.strip():
+            raise ConfigurationError("llm_default_model must be a non-empty string.")
+        llm_retry_count = _parse_int(
+            values["llm_retry_count"], "llm_retry_count", minimum=0, maximum=10
+        )
+        llm_retry_backoff_seconds = _parse_float(
+            values["llm_retry_backoff_seconds"],
+            "llm_retry_backoff_seconds",
+            minimum=0.0,
+            maximum=60.0,
+        )
+        llm_fallback_models = _parse_str_tuple(
+            values["llm_fallback_models"], "llm_fallback_models"
+        )
+        llm_fallback_on = _parse_str_tuple(values["llm_fallback_on"], "llm_fallback_on")
 
         return cls(
             app_name=app_name.strip(),
@@ -255,6 +311,11 @@ class Settings:
             max_request_bytes=max_bytes,
             max_concurrent_jobs=max_jobs,
             max_upload_bytes=max_upload,
+            llm_default_model=llm_default_model.strip(),
+            llm_retry_count=llm_retry_count,
+            llm_retry_backoff_seconds=llm_retry_backoff_seconds,
+            llm_fallback_models=llm_fallback_models,
+            llm_fallback_on=llm_fallback_on,
         )
 
 
@@ -269,6 +330,11 @@ class SettingsManager:
             "max_request_bytes",
             "max_concurrent_jobs",
             "max_upload_bytes",
+            "llm_default_model",
+            "llm_retry_count",
+            "llm_retry_backoff_seconds",
+            "llm_fallback_models",
+            "llm_fallback_on",
         }
     )
 
@@ -303,15 +369,20 @@ class SettingsManager:
         with self._lock:
             return self._settings
 
-    def reload(self) -> Settings:
-        """Re-read sources and apply runtime-safe changes atomically."""
-        candidate = Settings.from_sources(
-            config_file=self._config_file,
-            environ=self._environ,
-            overrides=self._overrides,
-        )
+    def reload(self, updates: Mapping[str, Any] | None = None) -> Settings:
+        """Re-read sources or apply runtime-safe explicit updates atomically."""
         with self._lock:
             current = self._settings
+            if updates is not None:
+                merged = asdict(current)
+                merged.update(updates)
+                candidate = Settings._validated(merged)
+            else:
+                candidate = Settings.from_sources(
+                    config_file=self._config_file,
+                    environ=self._environ,
+                    overrides=self._overrides,
+                )
             changed_restart_required = [
                 name
                 for name in self.RESTART_REQUIRED
@@ -323,4 +394,8 @@ class SettingsManager:
                     f"The following setting(s) require an application restart: {changed}"
                 )
             self._settings = candidate
+            if updates is not None:
+                base = dict(self._overrides or {})
+                base.update(updates)
+                self._overrides = base
             return self._settings

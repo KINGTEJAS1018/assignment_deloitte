@@ -929,6 +929,56 @@ class AssistantRepository:
                 ],
             }
 
+    async def list_conversations(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        async with self._sessions() as sess:
+            rows = (
+                await sess.execute(
+                    select(ConversationRow)
+                    .where(ConversationRow.deleted_at.is_(None))
+                    .order_by(ConversationRow.updated_at.desc())
+                    .limit(limit)
+                )
+            ).scalars().all()
+            return [
+                {"id": r.id, "title": r.title, "updated_at": _iso(r.updated_at)}
+                for r in rows
+            ]
+
+    async def add_message(
+        self, conversation_id: str, *, role: str, content: str
+    ) -> dict[str, Any]:
+        now = utc_now()
+        async with self._sessions() as sess:
+            conv = (
+                await sess.execute(
+                    select(ConversationRow).where(
+                        ConversationRow.id == conversation_id,
+                        ConversationRow.deleted_at.is_(None),
+                    )
+                )
+            ).scalar_one_or_none()
+            if conv is None:
+                raise NotFoundError("conversation", conversation_id)
+            mid = _new_id()
+            mrow = MessageRow(
+                id=mid,
+                conversation_id=conversation_id,
+                role=role,
+                content=content,
+                created_at=now,
+            )
+            sess.add(mrow)
+            conv.updated_at = now
+            await self._sync_fts(
+                sess,
+                entity_type="message",
+                entity_id=mid,
+                title=conv.title,
+                body=content,
+            )
+            await sess.commit()
+            return {"id": mid, "conversation_id": conversation_id, "role": role, "content": content}
+
     async def hard_delete_conversation(self, conversation_id: str) -> None:
         async with self._sessions() as sess:
             row = (

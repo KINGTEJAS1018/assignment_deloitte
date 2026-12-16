@@ -1,4 +1,4 @@
-# M1–M3 Architecture & Design Notes
+# M1–M5 Architecture & Design Notes
 
 ## Milestone 1: Foundation (`config.py`, `logging_setup.py`, `observability.py`)
 - Flat TOML / environment (`ASSISTANT_*`) / explicit overrides precedence with strict unknown-key rejection.
@@ -22,3 +22,9 @@
 - **Streaming & Live Progress Feed (`feed.py`, `api/app.py`):** SSE (`/api/v1/stream/text`, `/api/v1/feed`) and WebSocket (`/api/v1/ws/stream`) support bit-by-bit streaming with mid-stream client cancellation plus a single live progress feed across jobs, uploads, and streams.
 - **Resumable Safety-Checked Uploads (`uploads.py`):** Chunked uploads (`init`, `chunk`, `finalize`, `cancel`) resume by byte offset, verify paths via M3 `WorkspaceBoundary`, reject spoofed executables/invalid PDF/UTF-8 payloads, and support cancellable long imports.
 - **Invalidation-Safe Cache (`cache.py`):** `CacheService` stores TTL responses tagged with a SQLite mutation epoch (`notes`/`tasks`/`events` count + latest `updated_at`), ensuring `/api/v1/briefing` hits cache when unchanged and refreshes automatically after any write.
+
+## Milestone 5: LLM Gateway & First Assistants (`src/assistant/llm/`)
+- **Single Gateway (`LLMGateway` & `ModelRegistryService`, Alembic `0005`):** Every LLM call flows through LangChain `BaseChatModel` via `LLMGateway.invoke(...)`. API keys live strictly in environment variables (`.env`), never in DB, code, logs, or API responses; `redact_sensitive_data` + env secret scrubbing strip any secret strings before storage or error return.
+- **Model Registry & Default Validation:** Models store per-1k input/output USD prices and `tier` (1–5). Switching the default model validates enablement + API key presence (`400 model_unavailable` if unavailable) and emits warnings when moving to a higher tier or `>= 2.0x` price.
+- **Retry, Cross-Provider Fallback & Cost Tracking:** Runtime-mutable settings control `llm_retry_count`, `llm_retry_backoff_seconds`, `llm_fallback_models`, and `llm_fallback_on`. Every attempt (failed + succeeded) logs to `llm_usage_records` and `RunTracker`; total outage across all models raises `ExhaustedFallbacksError` (`503`) listing every model and attempt.
+- **First 4 LangGraph Assistants (`AssistantOrchestrator`):** `general`, `personalised`, `calendar`, and `task` run via LangGraph `StateGraph`: `general` keeps M2 conversation context across restarts; `personalised` persists preferences in `memory_facts`; `calendar` invokes M3 `CalendarService` and enforces memory constraints (e.g., no Fridays); `task` invokes M3 `TaskService`/`NoteService` and asks for clarification when search matches >1 item.

@@ -25,9 +25,16 @@ from assistant.jobs import (
     SchedulerService,
     UploadService,
 )
+from assistant.llm import AssistantOrchestrator, LLMGateway, ModelRegistryService
 from assistant.logging_setup import configure_logging
 from assistant.observability import RunTracker
-from assistant.services import EventHookBus, WorkspaceBoundary
+from assistant.services import (
+    CalendarService,
+    EventHookBus,
+    NoteService,
+    TaskService,
+    WorkspaceBoundary,
+)
 
 
 def _read_dotenv(path: Path) -> dict[str, str]:
@@ -45,8 +52,11 @@ def _read_dotenv(path: Path) -> dict[str, str]:
 
 
 def create_default_app() -> FastAPI:
-    """Wire M1 settings/observability, M2 async SQLite + Alembic, M3 API, and M4 worker."""
-    env = {**_read_dotenv(Path(".env")), **os.environ}
+    """Wire M1 settings/observability, M2 async SQLite + Alembic, M3 API, M4 worker, and M5 LLM gateway."""
+    dotenv = _read_dotenv(Path(".env"))
+    for k, v in dotenv.items():
+        os.environ.setdefault(k, v)
+    env = {**dotenv, **os.environ}
     env.setdefault("ASSISTANT_DATA_DIR", str(Path("./data").resolve()))
 
     data_dir = Path(env["ASSISTANT_DATA_DIR"]).expanduser().resolve()
@@ -79,6 +89,15 @@ def create_default_app() -> FastAPI:
     boundary = WorkspaceBoundary(settings.allowed_workspaces)
     uploads = UploadService(session_factory, boundary, mgr, feed)
     cache = CacheService(session_factory)
+    registry = ModelRegistryService(session_factory, mgr)
+    gateway = LLMGateway(session_factory, mgr, registry, run_tracker=tracker)
+    orchestrator = AssistantOrchestrator(
+        gateway,
+        repo,
+        CalendarService(repo, hooks),
+        TaskService(repo, hooks),
+        NoteService(repo),
+    )
 
     async def _worker_loop() -> None:
         while True:
@@ -90,6 +109,7 @@ def create_default_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         await load_lumora_seed_data(repo)
+        await registry.seed_defaults()
         await job_queue.recover_interrupted()
         worker_task = asyncio.create_task(_worker_loop())
         try:
@@ -111,6 +131,9 @@ def create_default_app() -> FastAPI:
         scheduler=scheduler,
         uploads=uploads,
         cache=cache,
+        model_registry=registry,
+        llm_gateway=gateway,
+        orchestrator=orchestrator,
         lifespan=lifespan,
     )
 

@@ -1,14 +1,25 @@
-# Local Desktop Assistant (Milestones 1–3)
+# Local Desktop Assistant (Milestones 1–5)
 
-A clean, local-first Python backend built milestone-by-milestone following the assignment brief:
-- **M1:** Settings precedence, atomic runtime reload, protected OS folder guard, redacted JSON logs, and local run observability (`runs.jsonl`).
-- **M2:** Async SQLite (`aiosqlite` + SQLAlchemy 2.0), **Alembic** migrations, unified **FTS5** search, change history & restore, git-style concurrent merge, soft deletion, and TTL retention rules.
-- **M3:** Isolated service layer, user-defined workspace file boundary, FastAPI `/api/v1` API with Swagger UI **Authorize 🔒**, idempotency keys, DST-safe recurring events + clash hints, rate/size limits, and event hooks.
-- **M4:** Non-blocking concurrency (`max_concurrent_jobs`), SSE & WebSocket streaming with client cancellation, SQLite persistent priority job queue (exponential backoff + `dead_letter`), missed-job scheduler (`run_late`/`drop`/`merge`), resumable safety-checked uploads, unified live progress feed, and invalidation-safe caching.
+A local-first personal assistant backend built strictly milestone-by-milestone (`SQLite` + `FastAPI` + `LangGraph` + `Anthropic Claude`).
 
 ---
 
-## 1. Quick Setup (Fresh Machine)
+## How the Project Is Organized (Easy Walkthrough)
+
+| Folder / File | Milestone | Responsibility |
+| :--- | :---: | :--- |
+| [`main.py`](file:///D:/Projects/Assignment%20Deloitte/main.py) | M1–M5 | Entrypoint for `uvicorn main:app --reload`; runs Alembic migrations, loads seed data, and starts the background worker loop. |
+| [`src/assistant/config.py`](file:///D:/Projects/Assignment%20Deloitte/src/assistant/config.py), [`logging_setup.py`](file:///D:/Projects/Assignment%20Deloitte/src/assistant/logging_setup.py), [`observability.py`](file:///D:/Projects/Assignment%20Deloitte/src/assistant/observability.py) | **M1** | Config precedence (TOML < `.env` < overrides), runtime-safe reloads, protected OS folder checks, redacted JSON logs, and `runs/runs.jsonl` tracking. |
+| [`src/assistant/db/`](file:///D:/Projects/Assignment%20Deloitte/src/assistant/db/__init__.py) + [`alembic/`](file:///D:/Projects/Assignment%20Deloitte/alembic/env.py) | **M2** | Async SQLite (`aiosqlite` + SQLAlchemy 2.0), Alembic revisions (`0001`–`0005`), FTS5 unified search, version history, git-style merge, and TTL retention. |
+| [`src/assistant/services/`](file:///D:/Projects/Assignment%20Deloitte/src/assistant/services/__init__.py) | **M3** | Isolated business services: `TaskService`, `NoteService`, `CalendarService` (DST recurrence + clashes), `FileService` (workspace sandbox), and `EventHookBus`. |
+| [`src/assistant/jobs/`](file:///D:/Projects/Assignment%20Deloitte/src/assistant/jobs/__init__.py) | **M4** | Persistent priority `JobQueueService` (retries + `dead_letter`), DST-safe `SchedulerService` (`run_late`/`drop`/`merge`), `UploadService` (resumable + safety checks), `LiveProgressFeed`, and invalidation-safe `CacheService`. |
+| [`src/assistant/llm/`](file:///D:/Projects/Assignment%20Deloitte/src/assistant/llm/__init__.py) | **M5** | Single `LLMGateway` (Anthropic + OpenAI fallback + offline `mock`, USD cost tracking, secret scrubbing) and 4 LangGraph assistants (`general`, `personalised`, `calendar`, `task`). |
+| [`src/assistant/api/`](file:///D:/Projects/Assignment%20Deloitte/src/assistant/api/app.py) | **M3–M5** | FastAPI `/api/v1` endpoints organized cleanly into 11 numbered Swagger sections with Bearer auth, `Idempotency-Key`, rate limits (`429`), SSE, and WebSocket streaming. |
+| [`tests/`](file:///D:/Projects/Assignment%20Deloitte/tests) | **M1–M5** | 100% offline pytest suite using isolated `tmp_path` SQLite DBs and zero live network/LLM calls. |
+
+---
+
+## 1. Quick Setup
 
 ```powershell
 python -m venv .venv
@@ -16,42 +27,41 @@ python -m venv .venv
 pip install -e ".[dev]"
 ```
 
-Optional: copy `.env.example` to `.env` to customize `ASSISTANT_API_TOKEN` or `ASSISTANT_DATA_DIR`.
+Open `.env` (or copy `.env.example` to `.env`) and set your Anthropic API key:
+
+```env
+ASSISTANT_API_TOKEN=TejasKamble
+ASSISTANT_LLM_DEFAULT_MODEL=anthropic:claude-3-5-haiku
+ASSISTANT_LLM_FALLBACK_MODELS=anthropic:claude-sonnet-4-20250514
+ANTHROPIC_API_KEY=sk-ant-...
+```
 
 ---
 
-## 2. Run the Server & Test Manually in Swagger UI (`/docs`)
+## 2. Run & Verify Manually in Swagger UI (`/docs`)
 
 ```powershell
 .\.venv\Scripts\python.exe -m uvicorn main:app --reload
 ```
 
 1. Open **`http://127.0.0.1:8000/docs`**.
-2. Click **Authorize 🔒** (top right) and paste your token (`change-me-local-dev-token` by default, or your `.env` `ASSISTANT_API_TOKEN` — **without** typing `Bearer`).
-3. The database (`data/assistant.db`) is automatically migrated via **Alembic** and pre-loaded with synthetic Lumora Systems sample data (`seed-note-alpha-charter`, `seed-task-orion-signoff`, `seed-event-beacon-handover`).
+2. Click **Authorize 🔒** and enter your `ASSISTANT_API_TOKEN` (`TejasKamble` from `.env`).
+3. Database migrations run automatically up to **`0005 (head)`** and sample Lumora Systems records load once when empty.
+4. Test **`10. M5 LLM Gateway & Usage`** and **`11. M5 Assistants & Chats`** (`POST /api/v1/assistants/chat`). *(For offline demos without spending credits, pass `"model_id": "mock:echo-mini"`.)*
 
 ---
 
-## 3. Alembic Database Migrations
-
-```powershell
-.\.venv\Scripts\python.exe -m alembic current
-.\.venv\Scripts\python.exe -m alembic history
-.\.venv\Scripts\python.exe -m alembic upgrade head
-.\.venv\Scripts\python.exe -m alembic downgrade -1
-```
-
----
-
-## 4. Run Automated Offline Tests
+## 3. Run All Offline Tests & Alembic Checks
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v
+.\.venv\Scripts\python.exe -m alembic current
 ```
-All tests run offline against isolated `tmp_path` directories and never touch real user data or make network calls.
 
 ---
 
-## 5. Complete Architecture & Component Reference
+## 4. Deeper Documentation
 
-For a detailed **What / Why / How** guide covering every file and function implemented in Milestones 1–3 plus the planned architecture for Milestones 4–10, see [docs/architecture-and-reference.md](file:///D:/Projects/Assignment%20Deloitte/docs/architecture-and-reference.md).
+- [docs/design-notes.md](file:///D:/Projects/Assignment%20Deloitte/docs/design-notes.md) — Concise M1–M5 design decisions & schema overview.
+- [docs/gap-log.md](file:///D:/Projects/Assignment%20Deloitte/docs/gap-log.md) — Ambiguities & documented assumptions (`GAP-01`–`GAP-19`).
+- [docs/architecture-and-reference.md](file:///D:/Projects/Assignment%20Deloitte/docs/architecture-and-reference.md) — Detailed M1–M3 walkthrough + M4–M10 roadmap.

@@ -60,3 +60,17 @@ class RateLimitError(AssistantError):
             code="rate_limit_exceeded",
             details={"limit_per_minute": limit},
         )
+
+
+class ExhaustedFallbacksError(AssistantError):
+    status_code = 503
+
+    def __init__(self, attempts: list[dict[str, Any]]) -> None:
+        tried = ", ".join(
+            f"{a['model_id']} (attempt {a['attempt']}: {a['error']})" for a in attempts
+        )
+        super().__init__(
+            f"All LLM retries and fallback models were exhausted. Tried: {tried}",
+            code="exhausted_fallbacks",
+            details={"attempts": attempts},
+        )

@@ -1,6 +1,6 @@
 # Local Desktop Assistant — Complete Architecture, Component & Milestone Reference
 
-> **Purpose of this document:** A complete, evaluator-ready engineering reference covering **what** every deliverable is, **why** each architectural decision was made, **how** every file and function currently implemented (Milestones 1–3) works internally, and the **planned logic** for future Milestones 4–10.
+> **Purpose of this document:** A deep-dive engineering reference covering **what** each deliverable is, **why** architectural decisions were made, and **how** the M1–M3 foundation works internally, plus the M4–M10 blueprint. For concise implemented summaries of **Milestones 4 & 5**, see [design-notes.md](file:///D:/Projects/Assignment%20Deloitte/docs/design-notes.md).
 
 ---
 

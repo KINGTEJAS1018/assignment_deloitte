@@ -19,10 +19,14 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from assistant.api.schemas import (
+    AssistantChatRequest,
     EventCreate,
     EventUpdate,
     FileWrite,
     JobCreate,
+    LLMDefaultModelRequest,
+    LLMModelUpsert,
+    LLMSettingsPatch,
     NoteCreate,
     NoteUpdate,
     ScheduleCreate,
@@ -43,6 +47,7 @@ from assistant.jobs import (
     SchedulerService,
     UploadService,
 )
+from assistant.llm import AssistantOrchestrator, LLMGateway, ModelRegistryService
 from assistant.logging_setup import redact_sensitive_data
 from assistant.observability import RunTracker
 from assistant.services import (
@@ -87,6 +92,8 @@ _OPENAPI_TAGS = [
     {"name": "7. M4 Streaming & Live Feed", "description": "SSE / WebSocket bit-by-bit streaming with cancel & unified live feed."},
     {"name": "8. M4 Jobs & Schedules", "description": "SQLite persistent priority queue, retries/dead-letter & missed-job schedules."},
     {"name": "9. M4 Resumable Uploads", "description": "Chunked resumable uploads with safety verification & import cancel."},
+    {"name": "10. M5 LLM Gateway & Usage", "description": "Model registry, default validation/warnings, retry/fallback config, per-call & total cost."},
+    {"name": "11. M5 Assistants & Chats", "description": "First 4 LangGraph assistants (general, personalised, calendar, task), conversations & memory facts."},
 ]
 
 
@@ -102,11 +109,14 @@ def create_app(
     scheduler: SchedulerService | None = None,
     uploads: UploadService | None = None,
     cache: CacheService | None = None,
+    model_registry: ModelRegistryService | None = None,
+    llm_gateway: LLMGateway | None = None,
+    orchestrator: AssistantOrchestrator | None = None,
     lifespan: Any = None,
 ) -> FastAPI:
-    """Create the FastAPI application with M1-M4 layers wired cleanly."""
+    """Create the FastAPI application with M1-M5 layers wired cleanly."""
     app = FastAPI(
-        title="Local Desktop Assistant API (Milestones 1–4)",
+        title="Local Desktop Assistant API (Milestones 1–5)",
         version="v1",
         openapi_tags=_OPENAPI_TAGS,
         description=(
@@ -130,6 +140,13 @@ def create_app(
     sched_svc = scheduler or SchedulerService(repo._sessions, jobs_svc, progress_feed)
     upload_svc = uploads or UploadService(repo._sessions, boundary, settings_manager, progress_feed)
     cache_svc = cache or CacheService(repo._sessions)
+    registry_svc = model_registry or ModelRegistryService(repo._sessions, settings_manager)
+    gateway_svc = llm_gateway or LLMGateway(
+        repo._sessions, settings_manager, registry_svc, run_tracker=run_tracker
+    )
+    assistant_svc = orchestrator or AssistantOrchestrator(
+        gateway_svc, repo, cal_svc, task_svc, note_svc
+    )
     active_streams: dict[str, bool] = {}
 
     def _error_json(http_status: int, code: str, message: str, details: dict[str, Any] | None = None) -> JSONResponse:
@@ -237,7 +254,7 @@ def create_app(
     async def health() -> dict[str, str]:
         return {"status": "ok", "api_version": "v1"}
 
-    @app.get("/api/v1/system/info", tags=["1. System & Evaluator"], summary="Inspect M1–M4 status, Alembic revision & recent runs", dependencies=[Depends(_require_auth)])
+    @app.get("/api/v1/system/info", tags=["1. System & Evaluator"], summary="Inspect M1–M5 status, Alembic revision & recent runs", dependencies=[Depends(_require_auth)])
     async def system_info() -> dict[str, Any]:
         s = settings_manager.current
         return {
@@ -249,6 +266,8 @@ def create_app(
             "rate_limit_per_minute": s.rate_limit_per_minute,
             "max_concurrent_jobs": s.max_concurrent_jobs,
             "max_upload_bytes": s.max_upload_bytes,
+            "llm_default_model": s.llm_default_model,
+            "llm_fallback_models": list(s.llm_fallback_models),
             "recent_runs": run_tracker.list_runs(limit=10),
         }
 
@@ -670,5 +689,82 @@ def create_app(
         }
         await cache_svc.set("daily_briefing", summary, namespace="briefing", ttl_seconds=300)
         return {**summary, "cached": False}
+
+    # ------------------------------------------------------------------
+    # 10. M5 LLM Gateway & Usage
+    # ------------------------------------------------------------------
+    @app.get("/api/v1/llm/models", tags=["10. M5 LLM Gateway & Usage"], summary="List registered models, token prices & availability", dependencies=[Depends(_require_auth)])
+    async def list_llm_models() -> list[dict[str, Any]]:
+        return await registry_svc.list_models()
+
+    @app.post("/api/v1/llm/models", tags=["10. M5 LLM Gateway & Usage"], summary="Add or update model & token pricing in registry", dependencies=[Depends(_require_auth)])
+    async def upsert_llm_model(body: LLMModelUpsert) -> dict[str, Any]:
+        return await registry_svc.upsert_model(
+            model_id=body.id,
+            provider=body.provider,
+            model_name=body.model_name,
+            tier=body.tier,
+            input_cost_per_1k=body.input_cost_per_1k,
+            output_cost_per_1k=body.output_cost_per_1k,
+            api_key_env_var=body.api_key_env_var,
+            is_enabled=body.is_enabled,
+        )
+
+    @app.put("/api/v1/llm/default-model", tags=["10. M5 LLM Gateway & Usage"], summary="Validate availability and switch default model (with strength/cost warnings)", dependencies=[Depends(_require_auth)])
+    async def set_default_llm_model(body: LLMDefaultModelRequest) -> dict[str, Any]:
+        return await registry_svc.set_default_model(body.model_id)
+
+    @app.patch("/api/v1/llm/settings", tags=["10. M5 LLM Gateway & Usage"], summary="Update runtime retry & fallback configuration", dependencies=[Depends(_require_auth)])
+    async def update_llm_settings(body: LLMSettingsPatch) -> dict[str, Any]:
+        updates: dict[str, Any] = {}
+        if body.llm_retry_count is not None:
+            updates["llm_retry_count"] = body.llm_retry_count
+        if body.llm_retry_backoff_seconds is not None:
+            updates["llm_retry_backoff_seconds"] = body.llm_retry_backoff_seconds
+        if body.llm_fallback_models is not None:
+            updates["llm_fallback_models"] = tuple(body.llm_fallback_models)
+        if body.llm_fallback_on is not None:
+            updates["llm_fallback_on"] = tuple(body.llm_fallback_on)
+        active = settings_manager.reload(updates) if updates else settings_manager.current
+        return {
+            "llm_default_model": active.llm_default_model,
+            "llm_retry_count": active.llm_retry_count,
+            "llm_retry_backoff_seconds": active.llm_retry_backoff_seconds,
+            "llm_fallback_models": list(active.llm_fallback_models),
+            "llm_fallback_on": list(active.llm_fallback_on),
+        }
+
+    @app.get("/api/v1/llm/usage", tags=["10. M5 LLM Gateway & Usage"], summary="List individual LLM requests & attempt records (including failures/fallbacks)", dependencies=[Depends(_require_auth)])
+    async def list_llm_usage(limit: int = Query(default=50, ge=1, le=500)) -> list[dict[str, Any]]:
+        return await gateway_svc.list_usage(limit=limit)
+
+    @app.get("/api/v1/llm/usage/summary", tags=["10. M5 LLM Gateway & Usage"], summary="Get total LLM cost, token counts & breakdown by model/assistant", dependencies=[Depends(_require_auth)])
+    async def llm_usage_summary() -> dict[str, Any]:
+        return await gateway_svc.usage_summary()
+
+    # ------------------------------------------------------------------
+    # 11. M5 Assistants & Chats
+    # ------------------------------------------------------------------
+    @app.post("/api/v1/assistants/chat", tags=["11. M5 Assistants & Chats"], summary="Chat with general, personalised, calendar, or task LangGraph assistant", dependencies=[Depends(_require_auth)])
+    async def chat_with_assistant(body: AssistantChatRequest) -> dict[str, Any]:
+        return await assistant_svc.chat(
+            assistant_name=body.assistant,
+            message=body.message,
+            conversation_id=body.conversation_id,
+            model_id=body.model_id,
+            run_id=_REQUEST_ID.get() or None,
+        )
+
+    @app.get("/api/v1/conversations", tags=["11. M5 Assistants & Chats"], summary="List saved M2 conversations", dependencies=[Depends(_require_auth)])
+    async def list_conversations(limit: int = Query(default=50, ge=1, le=200)) -> list[dict[str, Any]]:
+        return await repo.list_conversations(limit=limit)
+
+    @app.get("/api/v1/conversations/{conversation_id}", tags=["11. M5 Assistants & Chats"], summary="Read a conversation with all persisted turns", dependencies=[Depends(_require_auth)])
+    async def get_conversation(conversation_id: str) -> dict[str, Any]:
+        return await repo.get_conversation(conversation_id)
+
+    @app.get("/api/v1/memory-facts", tags=["11. M5 Assistants & Chats"], summary="List saved user preferences and memory rules", dependencies=[Depends(_require_auth)])
+    async def list_memory_facts(subject: str | None = Query(default=None)) -> list[dict[str, Any]]:
+        return await repo.list_memory_facts(subject=subject)
 
     return app
