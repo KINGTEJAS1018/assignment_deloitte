@@ -48,3 +48,9 @@ Optional: copy `.env.example` to `.env` to customize `ASSISTANT_API_TOKEN` or `A
 .\.venv\Scripts\python.exe -m pytest -v
 ```
 All tests run offline against isolated `tmp_path` directories and never touch real user data or make network calls.
+
+---
+
+## 5. Complete Architecture & Component Reference
+
+For a detailed **What / Why / How** guide covering every file and function implemented in Milestones 1–3 plus the planned architecture for Milestones 4–10, see [docs/architecture-and-reference.md](file:///D:/Projects/Assignment%20Deloitte/docs/architecture-and-reference.md).
