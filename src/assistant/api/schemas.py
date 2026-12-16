@@ -191,10 +191,6 @@ class ScheduleCreate(BaseModel):
     next_run_at: datetime
 
 
-class ScheduleTickRequest(BaseModel):
-    as_of: datetime | None = None
-
-
 class UploadInitRequest(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={
@@ -239,6 +235,26 @@ class LLMModelUpsert(BaseModel):
     is_enabled: bool = True
 
 
+class LLMModelUpdate(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "input_cost_per_1k": 0.0008,
+                "output_cost_per_1k": 0.004,
+                "is_enabled": True,
+            }
+        }
+    )
+
+    provider: str | None = Field(default=None, min_length=1, max_length=64)
+    model_name: str | None = Field(default=None, min_length=1, max_length=128)
+    tier: int | None = Field(default=None, ge=1, le=5)
+    input_cost_per_1k: float | None = Field(default=None, ge=0.0)
+    output_cost_per_1k: float | None = Field(default=None, ge=0.0)
+    api_key_env_var: str | None = Field(default=None, max_length=128)
+    is_enabled: bool | None = None
+
+
 class LLMDefaultModelRequest(BaseModel):
     model_config = ConfigDict(json_schema_extra={"example": {"model_id": "anthropic:claude-haiku-5-5"}})
 
@@ -269,7 +285,6 @@ class AssistantChatRequest(BaseModel):
             "example": {
                 "assistant": "general",
                 "message": "Hello! Remember my name is Diego.",
-                "model_id": "anthropic:claude-haiku-5-5",
             }
         }
     )

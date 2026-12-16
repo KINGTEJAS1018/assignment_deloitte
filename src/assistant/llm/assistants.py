@@ -310,6 +310,10 @@ class AssistantOrchestrator:
                 status_code=400,
             )
 
+        warnings: list[str] = []
+        if model_id is not None:
+            warnings = await self._gateway.registry.validate_model_selection(model_id)
+
         tools_for_runtime: list[Any] = []
 
         async def prepare_context(state: _GraphState) -> dict[str, Any]:
@@ -477,4 +481,5 @@ class AssistantOrchestrator:
             "attempts": final_state["attempts"],
             "needs_clarification": final_state["needs_clarification"],
             "tool_events": final_state["tool_events"],
+            "warnings": warnings,
         }

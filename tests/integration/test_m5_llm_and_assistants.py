@@ -232,15 +232,17 @@ def test_retries_cross_provider_fallback_cost_and_exhausted_error(
         )
         assert res.status_code == 200
         body = res.json()
-        assert body["model_used"] == "mock:echo-mini"
-        assert body["provider"] == "mock"
-        assert body["attempts"] == 4  # 3 primary tries + 1 fallback success
-        assert body["cost_usd"] == pytest.approx(0.00002)
+        assert body == {"message": "Recovered via fallback."}
 
         usage = client.get("/api/v1/llm/usage", headers=h).json()
         assert len(usage) == 4
         assert sum(1 for u in usage if u["status"] == "failed") == 3
-        assert sum(1 for u in usage if u["status"] == "succeeded") == 1
+        succeeded = [u for u in usage if u["status"] == "succeeded"]
+        assert len(succeeded) == 1
+        assert succeeded[0]["model_id"] == "mock:echo-mini"
+        assert succeeded[0]["provider"] == "mock"
+        assert succeeded[0]["attempt_number"] == 4
+        assert succeeded[0]["cost_usd"] == pytest.approx(0.00002)
         assert secret not in str(usage)
 
         summary = client.get("/api/v1/llm/usage/summary", headers=h).json()
@@ -292,7 +294,8 @@ def test_four_assistants_diego_scenario_and_restart_persistence(
             },
         )
         assert c1.status_code == 200
-        cid = c1.json()["conversation_id"]
+        assert list(c1.json().keys()) == ["message"]
+        cid = c1.headers["X-Conversation-ID"]
 
         # Simulate server restart on the same SQLite database
         engine2 = create_database_engine(env["db_path"])
@@ -416,7 +419,7 @@ def test_four_assistants_diego_scenario_and_restart_persistence(
                 },
             )
             assert fri_res.status_code == 200
-            assert "Fridays" in fri_res.json()["reply"]
+            assert "Fridays" in fri_res.json()["message"]
             # Event count stays 1 because Friday booking was blocked!
             assert len(client2.get("/api/v1/events", headers=h).json()) == 1
 
@@ -450,21 +453,21 @@ def test_four_assistants_diego_scenario_and_restart_persistence(
                 json={"assistant": "task", "message": "Mark the Report done", "model_id": "mock:echo-mini"},
             )
             assert ambig.status_code == 200
-            assert ambig.json()["needs_clarification"] is True
-            assert "Which one did you mean" in ambig.json()["reply"]
+            assert list(ambig.json().keys()) == ["message"]
+            assert "Which one did you mean" in ambig.json()["message"]
 
             clear = client2.post(
                 "/api/v1/assistants/chat",
                 headers=h,
                 json={
                     "assistant": "task",
-                    "conversation_id": ambig.json()["conversation_id"],
+                    "conversation_id": ambig.headers["X-Conversation-ID"],
                     "message": "I mean Q4 Budget Report",
                     "model_id": "mock:echo-mini",
                 },
             )
             assert clear.status_code == 200
-            assert clear.json()["needs_clarification"] is False
+            assert list(clear.json().keys()) == ["message"]
             tasks_now = client2.get("/api/v1/tasks", headers=h).json()
             q4 = next(t for t in tasks_now if t["title"] == "Q4 Budget Report")
             exp = next(t for t in tasks_now if t["title"] == "Expense Report")
@@ -512,5 +515,58 @@ def test_anthropic_provider_wiring_and_no_secret_leak(
         assert chat_model.model == "claude-haiku-5-5"
         assert ant_secret not in client.get("/api/v1/llm/models", headers=h).text
         assert gateway._scrub_secrets(f"Anthropic error with {ant_secret}") == "Anthropic error with [REDACTED]"
+
+        # Verify GET /api/v1/llm/providers + PUT /api/v1/llm/models/{model_id} + explicit model_id check in chat
+        providers = client.get("/api/v1/llm/providers", headers=h)
+        assert providers.status_code == 200
+        ant_p = next(p for p in providers.json() if p["provider"] == "anthropic")
+        assert ant_p["available"] is True
+        assert ant_p["has_api_key"] is True
+        assert ant_p["models"][0]["id"] == "anthropic:claude-haiku-5-5"
+
+        # Add a stronger/expensive mock model via POST, then update price via PUT and disable/enable it
+        client.post(
+            "/api/v1/llm/models",
+            headers=h,
+            json={
+                "id": "mock:expensive",
+                "provider": "mock",
+                "model_name": "expensive",
+                "tier": 4,
+                "input_cost_per_1k": 0.01,
+                "output_cost_per_1k": 0.04,
+                "api_key_env_var": "",
+                "is_enabled": True,
+            },
+        )
+        upd = client.put(
+            "/api/v1/llm/models/mock:expensive",
+            headers=h,
+            json={"input_cost_per_1k": 0.02, "is_enabled": True},
+        )
+        assert upd.status_code == 200
+        assert upd.json()["input_cost_per_1k"] == 0.02
+
+        # Using explicit model_id on /assistants/chat emits warnings via X-Model-Warnings while returning only LLM message
+        warn_chat = client.post(
+            "/api/v1/assistants/chat",
+            headers=h,
+            json={"assistant": "general", "message": "Hello", "model_id": "mock:expensive"},
+        )
+        assert warn_chat.status_code == 200
+        assert list(warn_chat.json().keys()) == ["message"]
+        warnings_hdr = warn_chat.headers.get("X-Model-Warnings", "")
+        assert "stronger" in warnings_hdr
+        assert "more expensive" in warnings_hdr
+
+        # Disabling via PUT blocks explicit model_id usage in /assistants/chat
+        client.put("/api/v1/llm/models/mock:expensive", headers=h, json={"is_enabled": False})
+        blocked_chat = client.post(
+            "/api/v1/assistants/chat",
+            headers=h,
+            json={"assistant": "general", "message": "Hello", "model_id": "mock:expensive"},
+        )
+        assert blocked_chat.status_code == 400
+        assert blocked_chat.json()["code"] == "model_unavailable"
     finally:
         asyncio.run(env["engine"].dispose())

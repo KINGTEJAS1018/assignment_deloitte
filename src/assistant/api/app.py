@@ -25,12 +25,12 @@ from assistant.api.schemas import (
     FileWrite,
     JobCreate,
     LLMDefaultModelRequest,
+    LLMModelUpdate,
     LLMModelUpsert,
     LLMSettingsPatch,
     NoteCreate,
     NoteUpdate,
     ScheduleCreate,
-    ScheduleTickRequest,
     TaskCreate,
     TaskUpdate,
     UploadInitRequest,
@@ -38,7 +38,6 @@ from assistant.api.schemas import (
 from assistant.config import SettingsManager
 from assistant.db.migrations import current_revision
 from assistant.db.repositories import AssistantRepository
-from assistant.db.seed import load_lumora_seed_data
 from assistant.errors import AccessDeniedError, AssistantError, ConflictError, RateLimitError
 from assistant.jobs import (
     CacheService,
@@ -83,17 +82,14 @@ def _hash_request(method: str, path: str, body: dict[str, Any]) -> str:
 
 
 _OPENAPI_TAGS = [
-    {"name": "1. System & Evaluator", "description": "Health, M1–M4 config/observability status, seed loader & retention."},
-    {"name": "2. Tasks", "description": "Task CRUD with Idempotency-Key replay, optimistic versions & hooks."},
-    {"name": "3. Notes & FTS5 Search", "description": "Notes CRUD, git-style conflict merge, history, restore & FTS5 search."},
-    {"name": "4. Calendar Events", "description": "Timezone-aware events, DST recurrence, exceptions & clash hints."},
-    {"name": "5. Workspace Files", "description": "File operations strictly confined to allowed workspace folders."},
-    {"name": "6. Hooks & Briefing Cache", "description": "Event hook audit log & invalidation-safe daily briefing cache."},
-    {"name": "7. M4 Streaming & Live Feed", "description": "SSE / WebSocket bit-by-bit streaming with cancel & unified live feed."},
-    {"name": "8. M4 Jobs & Schedules", "description": "SQLite persistent priority queue, retries/dead-letter & missed-job schedules."},
-    {"name": "9. M4 Resumable Uploads", "description": "Chunked resumable uploads with safety verification & import cancel."},
-    {"name": "10. M5 LLM Gateway & Usage", "description": "Model registry, default validation/warnings, retry/fallback config, per-call & total cost."},
-    {"name": "11. M5 Assistants & Chats", "description": "First 4 LangGraph assistants (general, personalised, calendar, task), conversations & memory facts."},
+    {"name": "1. System", "description": "Health & runtime configuration/observability status."},
+    {"name": "2. Tasks", "description": "Task CRUD with Idempotency-Key & optimistic merge."},
+    {"name": "3. Notes & Search", "description": "Notes CRUD, git-style merge, version history/restore & FTS5 search."},
+    {"name": "4. Calendar", "description": "Timezone-aware events, DST recurrence & clash hints."},
+    {"name": "5. Workspace Files", "description": "File operations strictly inside allowed workspaces."},
+    {"name": "6. M4 Jobs, Realtime & Cache", "description": "Streaming (SSE/WS), feed history, jobs, schedules, uploads, hooks & briefing cache."},
+    {"name": "7. M5 LLM Gateway", "description": "Providers, models/pricing, default validation/warnings, retries/fallback & cost usage."},
+    {"name": "8. M5 Assistants", "description": "LangGraph assistants (returns LLM message only), conversations & memory facts."},
 ]
 
 
@@ -147,7 +143,6 @@ def create_app(
     assistant_svc = orchestrator or AssistantOrchestrator(
         gateway_svc, repo, cal_svc, task_svc, note_svc
     )
-    active_streams: dict[str, bool] = {}
 
     def _error_json(http_status: int, code: str, message: str, details: dict[str, Any] | None = None) -> JSONResponse:
         token = settings_manager.current.api_token
@@ -248,13 +243,13 @@ def create_app(
         return JSONResponse(status_code=status_code, content=await action())
 
     # ------------------------------------------------------------------
-    # 1. System & Evaluator
+    # 1. System
     # ------------------------------------------------------------------
-    @app.get("/api/v1/health", tags=["1. System & Evaluator"], summary="Health check (no auth required)")
+    @app.get("/api/v1/health", tags=["1. System"], summary="Health check (no auth required)")
     async def health() -> dict[str, str]:
         return {"status": "ok", "api_version": "v1"}
 
-    @app.get("/api/v1/system/info", tags=["1. System & Evaluator"], summary="Inspect M1–M5 status, Alembic revision & recent runs", dependencies=[Depends(_require_auth)])
+    @app.get("/api/v1/system/info", tags=["1. System"], summary="Inspect config, Alembic revision & recent runs", dependencies=[Depends(_require_auth)])
     async def system_info() -> dict[str, Any]:
         s = settings_manager.current
         return {
@@ -270,10 +265,6 @@ def create_app(
             "llm_fallback_models": list(s.llm_fallback_models),
             "recent_runs": run_tracker.list_runs(limit=10),
         }
-
-    @app.post("/api/v1/seed", tags=["1. System & Evaluator"], summary="Load Lumora Systems sample seed data (idempotent)", dependencies=[Depends(_require_auth)])
-    async def seed_data() -> dict[str, int]:
-        return await load_lumora_seed_data(repo)
 
     # ------------------------------------------------------------------
     # 2. Tasks
@@ -295,15 +286,11 @@ def create_app(
             status_code=status.HTTP_201_CREATED,
         )
 
-    @app.get("/api/v1/tasks", tags=["2. Tasks"], summary="List tasks (optional status filter)", dependencies=[Depends(_require_auth)])
+    @app.get("/api/v1/tasks", tags=["2. Tasks"], summary="List tasks", dependencies=[Depends(_require_auth)])
     async def list_tasks(status_filter: str | None = Query(default=None, alias="status")) -> list[dict[str, Any]]:
         return await task_svc.list(status=status_filter)
 
-    @app.get("/api/v1/tasks/{task_id}", tags=["2. Tasks"], summary="Get task by ID", dependencies=[Depends(_require_auth)])
-    async def get_task(task_id: str) -> dict[str, Any]:
-        return await task_svc.get(task_id)
-
-    @app.patch("/api/v1/tasks/{task_id}", tags=["2. Tasks"], summary="Update task (optimistic expected_version + conflict merge)", dependencies=[Depends(_require_auth)])
+    @app.patch("/api/v1/tasks/{task_id}", tags=["2. Tasks"], summary="Update task (optimistic merge)", dependencies=[Depends(_require_auth)])
     async def update_task(
         task_id: str,
         body: TaskUpdate,
@@ -325,9 +312,9 @@ def create_app(
         return await task_svc.delete(task_id, changed_by="api")
 
     # ------------------------------------------------------------------
-    # 3. Notes & FTS5 Search
+    # 3. Notes & Search
     # ------------------------------------------------------------------
-    @app.post("/api/v1/notes", tags=["3. Notes & FTS5 Search"], summary="Create note", dependencies=[Depends(_require_auth)])
+    @app.post("/api/v1/notes", tags=["3. Notes & Search"], summary="Create note", dependencies=[Depends(_require_auth)])
     async def create_note(
         body: NoteCreate,
         request: Request,
@@ -344,15 +331,11 @@ def create_app(
             status_code=status.HTTP_201_CREATED,
         )
 
-    @app.get("/api/v1/notes", tags=["3. Notes & FTS5 Search"], summary="List active notes", dependencies=[Depends(_require_auth)])
+    @app.get("/api/v1/notes", tags=["3. Notes & Search"], summary="List active notes", dependencies=[Depends(_require_auth)])
     async def list_notes() -> list[dict[str, Any]]:
         return await note_svc.list()
 
-    @app.get("/api/v1/notes/{note_id}", tags=["3. Notes & FTS5 Search"], summary="Get note by ID", dependencies=[Depends(_require_auth)])
-    async def get_note(note_id: str) -> dict[str, Any]:
-        return await note_svc.get(note_id)
-
-    @app.patch("/api/v1/notes/{note_id}", tags=["3. Notes & FTS5 Search"], summary="Update note (3-way git-style merge on stale expected_version)", dependencies=[Depends(_require_auth)])
+    @app.patch("/api/v1/notes/{note_id}", tags=["3. Notes & Search"], summary="Update note (3-way git-style merge)", dependencies=[Depends(_require_auth)])
     async def update_note(note_id: str, body: NoteUpdate) -> dict[str, Any]:
         res = await note_svc.update(note_id, **body.model_dump(), changed_by="api")
         return {
@@ -361,32 +344,28 @@ def create_app(
             "conflicted_fields": res.conflicted_fields,
         }
 
-    @app.delete("/api/v1/notes/{note_id}", tags=["3. Notes & FTS5 Search"], summary="Soft-delete note", dependencies=[Depends(_require_auth)])
+    @app.delete("/api/v1/notes/{note_id}", tags=["3. Notes & Search"], summary="Soft-delete note", dependencies=[Depends(_require_auth)])
     async def delete_note(note_id: str) -> dict[str, Any]:
         return await note_svc.delete(note_id, changed_by="api")
 
-    @app.post("/api/v1/notes/{note_id}/restore", tags=["3. Notes & FTS5 Search"], summary="Restore soft-deleted note", dependencies=[Depends(_require_auth)])
-    async def restore_deleted_note(note_id: str) -> dict[str, Any]:
-        return await note_svc.restore(note_id, changed_by="api")
-
-    @app.get("/api/v1/notes/{note_id}/history", tags=["3. Notes & FTS5 Search"], summary="View full note version history", dependencies=[Depends(_require_auth)])
+    @app.get("/api/v1/notes/{note_id}/history", tags=["3. Notes & Search"], summary="View note version history", dependencies=[Depends(_require_auth)])
     async def note_history(note_id: str) -> list[dict[str, Any]]:
         return await note_svc.history(note_id)
 
-    @app.post("/api/v1/notes/{note_id}/restore/{target_version}", tags=["3. Notes & FTS5 Search"], summary="Restore note to earlier version", dependencies=[Depends(_require_auth)])
+    @app.post("/api/v1/notes/{note_id}/restore/{target_version}", tags=["3. Notes & Search"], summary="Restore note to earlier version", dependencies=[Depends(_require_auth)])
     async def restore_note_version(note_id: str, target_version: int) -> dict[str, Any]:
         return await note_svc.restore_version(note_id, target_version, changed_by="api")
 
-    @app.get("/api/v1/search", tags=["3. Notes & FTS5 Search"], summary="Full-text search (FTS5) across notes, tasks & messages", dependencies=[Depends(_require_auth)])
+    @app.get("/api/v1/search", tags=["3. Notes & Search"], summary="Full-text search (FTS5)", dependencies=[Depends(_require_auth)])
     async def search(
         q: str = Query(min_length=1), limit: int = Query(default=20, ge=1, le=100)
     ) -> list[dict[str, Any]]:
         return await note_svc.search(q, limit=limit)
 
     # ------------------------------------------------------------------
-    # 4. Calendar Events
+    # 4. Calendar
     # ------------------------------------------------------------------
-    @app.post("/api/v1/events", tags=["4. Calendar Events"], summary="Create event (one-off or recurring with clash hints)", dependencies=[Depends(_require_auth)])
+    @app.post("/api/v1/events", tags=["4. Calendar"], summary="Create event (supports recurrence & clash hints)", dependencies=[Depends(_require_auth)])
     async def create_event(
         body: EventCreate,
         request: Request,
@@ -413,14 +392,14 @@ def create_app(
             status_code=status.HTTP_201_CREATED,
         )
 
-    @app.get("/api/v1/events", tags=["4. Calendar Events"], summary="List events (expands recurrences in [start, end])", dependencies=[Depends(_require_auth)])
+    @app.get("/api/v1/events", tags=["4. Calendar"], summary="List events (expands recurrences)", dependencies=[Depends(_require_auth)])
     async def list_events(
         start: datetime | None = Query(default=None),
         end: datetime | None = Query(default=None),
     ) -> list[dict[str, Any]]:
         return await cal_svc.list_occurrences(range_start=start, range_end=end)
 
-    @app.patch("/api/v1/events/{event_id}", tags=["4. Calendar Events"], summary="Update event (optimistic version & clash hints)", dependencies=[Depends(_require_auth)])
+    @app.patch("/api/v1/events/{event_id}", tags=["4. Calendar"], summary="Update event (version & clash hints)", dependencies=[Depends(_require_auth)])
     async def update_event(event_id: str, body: EventUpdate) -> dict[str, Any]:
         res, clashes = await cal_svc.update(
             event_id,
@@ -444,7 +423,7 @@ def create_app(
     # ------------------------------------------------------------------
     # 5. Workspace Files
     # ------------------------------------------------------------------
-    @app.get("/api/v1/files", tags=["5. Workspace Files"], summary="List files in allowed workspace", dependencies=[Depends(_require_auth)])
+    @app.get("/api/v1/files", tags=["5. Workspace Files"], summary="List files in workspace", dependencies=[Depends(_require_auth)])
     async def list_files(path: str = Query(default=".")) -> list[dict[str, object]]:
         return file_svc.list_files(path)
 
@@ -452,70 +431,41 @@ def create_app(
     async def read_file(path: str = Query(min_length=1)) -> dict[str, str]:
         return file_svc.read_text(path)
 
-    @app.post("/api/v1/files", tags=["5. Workspace Files"], summary="Write file inside allowed workspace", dependencies=[Depends(_require_auth)])
+    @app.post("/api/v1/files", tags=["5. Workspace Files"], summary="Write file inside workspace", dependencies=[Depends(_require_auth)])
     async def write_file(body: FileWrite) -> dict[str, object]:
         return file_svc.write_text(body.path, body.content)
 
-    @app.delete("/api/v1/files", tags=["5. Workspace Files"], summary="Delete file inside allowed workspace", dependencies=[Depends(_require_auth)])
+    @app.delete("/api/v1/files", tags=["5. Workspace Files"], summary="Delete file inside workspace", dependencies=[Depends(_require_auth)])
     async def delete_file(path: str = Query(min_length=1)) -> dict[str, str]:
         return file_svc.delete_file(path)
 
     # ------------------------------------------------------------------
-    # 6. Hooks, Briefing Cache & Retention
+    # 6. M4 Jobs, Realtime & Cache
     # ------------------------------------------------------------------
-    @app.get("/api/v1/hooks", tags=["6. Hooks & Briefing Cache"], summary="View event hook delivery log", dependencies=[Depends(_require_auth)])
-    async def list_hooks(limit: int = Query(default=50, ge=1, le=200)) -> list[dict[str, Any]]:
-        return await hook_bus.list_deliveries(limit=limit)
-
-    @app.get("/api/v1/retention/preview", tags=["1. System & Evaluator"], summary="Preview plain-English TTL rules & expiring items", dependencies=[Depends(_require_auth)])
-    async def retention_preview(within_days: int = Query(default=30, ge=1, le=3650)) -> dict[str, Any]:
-        return {
-            "rules": repo.retention.describe(),
-            "expiring": await repo.preview_expiring(within_days=within_days),
-        }
-
-    @app.post("/api/v1/retention/purge", tags=["1. System & Evaluator"], summary="Purge expired & past-grace soft-deleted records", dependencies=[Depends(_require_auth)])
-    async def retention_purge() -> dict[str, int]:
-        return await repo.purge_expired()
-
-    # ------------------------------------------------------------------
-    # 7. M4 Streaming & Live Feed
-    # ------------------------------------------------------------------
-    @app.get("/api/v1/stream/text", tags=["7. M4 Streaming & Live Feed"], summary="Stream tokens bit-by-bit (SSE)", dependencies=[Depends(_require_auth)])
+    @app.get("/api/v1/stream/text", tags=["6. M4 Jobs, Realtime & Cache"], summary="Stream tokens bit-by-bit (SSE)", dependencies=[Depends(_require_auth)])
     async def stream_text(
         request: Request,
         prompt: str = Query(default="Lumora Beacon weekly update ready"),
         chunks: int = Query(default=6, ge=1, le=50),
         delay_ms: int = Query(default=20, ge=0, le=1000),
-        stream_id: str | None = Query(default=None),
     ) -> StreamingResponse:
-        sid = stream_id or str(uuid.uuid4())
-        active_streams[sid] = True
+        sid = str(uuid.uuid4())
         words = prompt.split() or ["ready"]
 
         async def _events():
-            try:
-                progress_feed.publish("stream", sid, "started")
-                for idx in range(chunks):
-                    if not active_streams.get(sid, False) or await request.is_disconnected():
-                        progress_feed.publish("stream", sid, "stopped", detail={"chunk": idx})
-                        yield f"data: {json.dumps({'stream_id': sid, 'stopped': True, 'index': idx})}\n\n"
-                        return
-                    token = words[idx % len(words)]
-                    payload = {"stream_id": sid, "index": idx, "token": token, "done": idx == chunks - 1}
-                    yield f"data: {json.dumps(payload)}\n\n"
-                    if delay_ms:
-                        await asyncio.sleep(delay_ms / 1000.0)
-                progress_feed.publish("stream", sid, "completed")
-            finally:
-                active_streams.pop(sid, None)
+            progress_feed.publish("stream", sid, "started")
+            for idx in range(chunks):
+                if await request.is_disconnected():
+                    progress_feed.publish("stream", sid, "stopped", detail={"chunk": idx})
+                    return
+                token = words[idx % len(words)]
+                payload = {"stream_id": sid, "index": idx, "token": token, "done": idx == chunks - 1}
+                yield f"data: {json.dumps(payload)}\n\n"
+                if delay_ms:
+                    await asyncio.sleep(delay_ms / 1000.0)
+            progress_feed.publish("stream", sid, "completed")
 
         return StreamingResponse(_events(), media_type="text/event-stream")
-
-    @app.post("/api/v1/stream/{stream_id}/stop", tags=["7. M4 Streaming & Live Feed"], summary="Stop an active SSE stream mid-flight", dependencies=[Depends(_require_auth)])
-    async def stop_stream(stream_id: str) -> dict[str, Any]:
-        active_streams[stream_id] = False
-        return {"stream_id": stream_id, "stopped": True}
 
     @app.websocket("/api/v1/ws/stream")
     async def ws_stream(websocket: WebSocket) -> None:
@@ -536,7 +486,6 @@ def create_app(
             delay_s = float(msg.get("delay_ms", 20)) / 1000.0
             words = text_val.split() or ["ok"]
             for idx in range(count):
-                # Non-blocking check for client stop command
                 try:
                     ctrl = await asyncio.wait_for(websocket.receive_json(), timeout=max(delay_s, 0.005))
                     if ctrl.get("action") == "stop":
@@ -548,131 +497,15 @@ def create_app(
         except WebSocketDisconnect:
             return
 
-    @app.get("/api/v1/feed", tags=["7. M4 Streaming & Live Feed"], summary="Subscribe to unified live progress feed (SSE)", dependencies=[Depends(_require_auth)])
-    async def live_feed_sse(request: Request, max_events: int = Query(default=10, ge=1, le=200)) -> StreamingResponse:
-        async def _events():
-            sent = 0
-            async with progress_feed.subscribe() as queue:
-                for past in progress_feed.recent(limit=5):
-                    yield f"data: {json.dumps(past)}\n\n"
-                    sent += 1
-                    if sent >= max_events:
-                        return
-                while sent < max_events:
-                    if await request.is_disconnected():
-                        return
-                    try:
-                        ev = await asyncio.wait_for(queue.get(), timeout=1.0)
-                        yield f"data: {json.dumps(ev)}\n\n"
-                        sent += 1
-                    except TimeoutError:
-                        yield ": keep-alive\n\n"
-
-        return StreamingResponse(_events(), media_type="text/event-stream")
-
-    @app.get("/api/v1/feed/history", tags=["7. M4 Streaming & Live Feed"], summary="View recent unified progress feed events", dependencies=[Depends(_require_auth)])
+    @app.get("/api/v1/feed/history", tags=["6. M4 Jobs, Realtime & Cache"], summary="View unified progress feed", dependencies=[Depends(_require_auth)])
     async def feed_history(limit: int = Query(default=50, ge=1, le=200)) -> list[dict[str, Any]]:
         return progress_feed.recent(limit=limit)
 
-    # ------------------------------------------------------------------
-    # 8. M4 Jobs & Schedules
-    # ------------------------------------------------------------------
-    @app.post("/api/v1/jobs", tags=["8. M4 Jobs & Schedules"], summary="Enqueue persistent priority background job", dependencies=[Depends(_require_auth)], status_code=status.HTTP_201_CREATED)
-    async def enqueue_job(body: JobCreate) -> dict[str, Any]:
-        return await jobs_svc.enqueue(
-            body.job_type,
-            body.payload,
-            priority=body.priority,
-            max_attempts=body.max_attempts,
-            backoff_seconds=body.backoff_seconds,
-        )
+    @app.get("/api/v1/hooks", tags=["6. M4 Jobs, Realtime & Cache"], summary="View event hook log", dependencies=[Depends(_require_auth)])
+    async def list_hooks(limit: int = Query(default=50, ge=1, le=200)) -> list[dict[str, Any]]:
+        return await hook_bus.list_deliveries(limit=limit)
 
-    @app.get("/api/v1/jobs", tags=["8. M4 Jobs & Schedules"], summary="List background jobs (optional status filter)", dependencies=[Depends(_require_auth)])
-    async def list_jobs(status_filter: str | None = Query(default=None, alias="status")) -> list[dict[str, Any]]:
-        return await jobs_svc.list_jobs(status=status_filter)
-
-    @app.get("/api/v1/jobs/{job_id}", tags=["8. M4 Jobs & Schedules"], summary="Get background job status & result", dependencies=[Depends(_require_auth)])
-    async def get_job(job_id: str) -> dict[str, Any]:
-        return await jobs_svc.get_job(job_id)
-
-    @app.post("/api/v1/jobs/{job_id}/cancel", tags=["8. M4 Jobs & Schedules"], summary="Cancel a pending or running job", dependencies=[Depends(_require_auth)])
-    async def cancel_job(job_id: str) -> dict[str, Any]:
-        return await jobs_svc.cancel_job(job_id)
-
-    @app.post("/api/v1/jobs/run-next", tags=["8. M4 Jobs & Schedules"], summary="Run due pending jobs immediately", dependencies=[Depends(_require_auth)])
-    async def run_pending_jobs(as_of: datetime | None = Query(default=None)) -> list[dict[str, Any]]:
-        return await jobs_svc.run_pending_once(as_of=as_of)
-
-    @app.post("/api/v1/schedules", tags=["8. M4 Jobs & Schedules"], summary="Create one-off or repeating timezone-aware schedule", dependencies=[Depends(_require_auth)], status_code=status.HTTP_201_CREATED)
-    async def create_schedule(body: ScheduleCreate) -> dict[str, Any]:
-        return await sched_svc.create_schedule(
-            name=body.name,
-            job_type=body.job_type,
-            payload=body.payload,
-            timezone_name=body.timezone,
-            freq=body.freq,
-            interval=body.interval,
-            missed_policy=body.missed_policy,
-            next_run_at=body.next_run_at,
-        )
-
-    @app.get("/api/v1/schedules", tags=["8. M4 Jobs & Schedules"], summary="List scheduled jobs", dependencies=[Depends(_require_auth)])
-    async def list_schedules() -> list[dict[str, Any]]:
-        return await sched_svc.list_schedules()
-
-    @app.post("/api/v1/schedules/tick", tags=["8. M4 Jobs & Schedules"], summary="Trigger missed/due schedules using missed_policy", dependencies=[Depends(_require_auth)])
-    async def tick_schedules(body: ScheduleTickRequest | None = None) -> dict[str, Any]:
-        return await sched_svc.tick(as_of=body.as_of if body else None)
-
-    # ------------------------------------------------------------------
-    # 9. M4 Resumable Uploads
-    # ------------------------------------------------------------------
-    @app.post("/api/v1/uploads/init", tags=["9. M4 Resumable Uploads"], summary="Start resumable upload session", dependencies=[Depends(_require_auth)], status_code=status.HTTP_201_CREATED)
-    async def init_upload(body: UploadInitRequest) -> dict[str, Any]:
-        return await upload_svc.init_upload(
-            filename=body.filename,
-            total_bytes=body.total_bytes,
-            target_rel_path=body.target_rel_path,
-            declared_content_type=body.declared_content_type,
-        )
-
-    @app.get("/api/v1/uploads/{upload_id}", tags=["9. M4 Resumable Uploads"], summary="Check upload progress & status", dependencies=[Depends(_require_auth)])
-    async def get_upload(upload_id: str) -> dict[str, Any]:
-        return await upload_svc.get_upload(upload_id)
-
-    @app.put("/api/v1/uploads/{upload_id}/chunk", tags=["9. M4 Resumable Uploads"], summary="Append bytes or text chunk at offset (Swagger-friendly)", dependencies=[Depends(_require_auth)])
-    async def upload_chunk(
-        upload_id: str,
-        request: Request,
-        offset: int = Query(default=0, ge=0),
-        text: str | None = Query(default=None, description="Optional UTF-8 chunk text for quick Swagger UI testing"),
-    ) -> dict[str, Any]:
-        raw = text.encode("utf-8") if text is not None else await request.body()
-        return await upload_svc.append_chunk(upload_id, offset=offset, chunk=raw)
-
-    @app.post("/api/v1/uploads/{upload_id}/finalize", tags=["9. M4 Resumable Uploads"], summary="Verify upload safety and save (optionally start import job)", dependencies=[Depends(_require_auth)])
-    async def finalize_upload(
-        upload_id: str,
-        auto_import: bool = Query(default=False),
-    ) -> dict[str, Any]:
-        info = await upload_svc.finalize_upload(upload_id)
-        if auto_import:
-            job = await jobs_svc.enqueue(
-                "import_document",
-                {"path": info["target_rel_path"], "upload_id": upload_id},
-                priority=3,
-            )
-            return {**info, "import_job_id": job["id"]}
-        return info
-
-    @app.post("/api/v1/uploads/{upload_id}/cancel", tags=["9. M4 Resumable Uploads"], summary="Cancel upload and discard temp chunks", dependencies=[Depends(_require_auth)])
-    async def cancel_upload(upload_id: str) -> dict[str, Any]:
-        return await upload_svc.cancel_upload(upload_id)
-
-    # ------------------------------------------------------------------
-    # Invalidation-Safe Cached Daily Briefing (under Section 6)
-    # ------------------------------------------------------------------
-    @app.get("/api/v1/briefing", tags=["6. Hooks & Briefing Cache"], summary="Get cached daily briefing (invalidates on data changes)", dependencies=[Depends(_require_auth)])
+    @app.get("/api/v1/briefing", tags=["6. M4 Jobs, Realtime & Cache"], summary="Get cached daily briefing", dependencies=[Depends(_require_auth)])
     async def daily_briefing() -> dict[str, Any]:
         cached = await cache_svc.get("daily_briefing")
         if cached is not None:
@@ -690,14 +523,91 @@ def create_app(
         await cache_svc.set("daily_briefing", summary, namespace="briefing", ttl_seconds=300)
         return {**summary, "cached": False}
 
+    @app.post("/api/v1/jobs", tags=["6. M4 Jobs, Realtime & Cache"], summary="Enqueue persistent background job", dependencies=[Depends(_require_auth)], status_code=status.HTTP_201_CREATED)
+    async def enqueue_job(body: JobCreate) -> dict[str, Any]:
+        return await jobs_svc.enqueue(
+            body.job_type,
+            body.payload,
+            priority=body.priority,
+            max_attempts=body.max_attempts,
+            backoff_seconds=body.backoff_seconds,
+        )
+
+    @app.get("/api/v1/jobs", tags=["6. M4 Jobs, Realtime & Cache"], summary="List background jobs", dependencies=[Depends(_require_auth)])
+    async def list_jobs(status_filter: str | None = Query(default=None, alias="status")) -> list[dict[str, Any]]:
+        return await jobs_svc.list_jobs(status=status_filter)
+
+    @app.post("/api/v1/jobs/{job_id}/cancel", tags=["6. M4 Jobs, Realtime & Cache"], summary="Cancel a pending or running job", dependencies=[Depends(_require_auth)])
+    async def cancel_job(job_id: str) -> dict[str, Any]:
+        return await jobs_svc.cancel_job(job_id)
+
+    @app.post("/api/v1/schedules", tags=["6. M4 Jobs, Realtime & Cache"], summary="Create timezone-aware schedule", dependencies=[Depends(_require_auth)], status_code=status.HTTP_201_CREATED)
+    async def create_schedule(body: ScheduleCreate) -> dict[str, Any]:
+        return await sched_svc.create_schedule(
+            name=body.name,
+            job_type=body.job_type,
+            payload=body.payload,
+            timezone_name=body.timezone,
+            freq=body.freq,
+            interval=body.interval,
+            missed_policy=body.missed_policy,
+            next_run_at=body.next_run_at,
+        )
+
+    @app.get("/api/v1/schedules", tags=["6. M4 Jobs, Realtime & Cache"], summary="List scheduled jobs", dependencies=[Depends(_require_auth)])
+    async def list_schedules() -> list[dict[str, Any]]:
+        return await sched_svc.list_schedules()
+
+    @app.post("/api/v1/uploads/init", tags=["6. M4 Jobs, Realtime & Cache"], summary="Start resumable upload", dependencies=[Depends(_require_auth)], status_code=status.HTTP_201_CREATED)
+    async def init_upload(body: UploadInitRequest) -> dict[str, Any]:
+        return await upload_svc.init_upload(
+            filename=body.filename,
+            total_bytes=body.total_bytes,
+            target_rel_path=body.target_rel_path,
+            declared_content_type=body.declared_content_type,
+        )
+
+    @app.get("/api/v1/uploads/{upload_id}", tags=["6. M4 Jobs, Realtime & Cache"], summary="Check upload progress", dependencies=[Depends(_require_auth)])
+    async def get_upload(upload_id: str) -> dict[str, Any]:
+        return await upload_svc.get_upload(upload_id)
+
+    @app.put("/api/v1/uploads/{upload_id}/chunk", tags=["6. M4 Jobs, Realtime & Cache"], summary="Append upload chunk at offset", dependencies=[Depends(_require_auth)])
+    async def upload_chunk(
+        upload_id: str,
+        request: Request,
+        offset: int = Query(default=0, ge=0),
+        text: str | None = Query(default=None, description="Optional UTF-8 chunk text for Swagger UI"),
+    ) -> dict[str, Any]:
+        raw = text.encode("utf-8") if text is not None else await request.body()
+        return await upload_svc.append_chunk(upload_id, offset=offset, chunk=raw)
+
+    @app.post("/api/v1/uploads/{upload_id}/finalize", tags=["6. M4 Jobs, Realtime & Cache"], summary="Verify safety & save upload", dependencies=[Depends(_require_auth)])
+    async def finalize_upload(
+        upload_id: str,
+        auto_import: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        info = await upload_svc.finalize_upload(upload_id)
+        if auto_import:
+            job = await jobs_svc.enqueue(
+                "import_document",
+                {"path": info["target_rel_path"], "upload_id": upload_id},
+                priority=3,
+            )
+            return {**info, "import_job_id": job["id"]}
+        return info
+
     # ------------------------------------------------------------------
-    # 10. M5 LLM Gateway & Usage
+    # 7. M5 LLM Gateway
     # ------------------------------------------------------------------
-    @app.get("/api/v1/llm/models", tags=["10. M5 LLM Gateway & Usage"], summary="List registered models, token prices & availability", dependencies=[Depends(_require_auth)])
+    @app.get("/api/v1/llm/providers", tags=["7. M5 LLM Gateway"], summary="List providers & their models with pricing", dependencies=[Depends(_require_auth)])
+    async def list_llm_providers() -> list[dict[str, Any]]:
+        return await registry_svc.list_providers()
+
+    @app.get("/api/v1/llm/models", tags=["7. M5 LLM Gateway"], summary="List registered models & prices", dependencies=[Depends(_require_auth)])
     async def list_llm_models() -> list[dict[str, Any]]:
         return await registry_svc.list_models()
 
-    @app.post("/api/v1/llm/models", tags=["10. M5 LLM Gateway & Usage"], summary="Add or update model & token pricing in registry", dependencies=[Depends(_require_auth)])
+    @app.post("/api/v1/llm/models", tags=["7. M5 LLM Gateway"], summary="Add a model to registry", dependencies=[Depends(_require_auth)])
     async def upsert_llm_model(body: LLMModelUpsert) -> dict[str, Any]:
         return await registry_svc.upsert_model(
             model_id=body.id,
@@ -710,11 +620,24 @@ def create_app(
             is_enabled=body.is_enabled,
         )
 
-    @app.put("/api/v1/llm/default-model", tags=["10. M5 LLM Gateway & Usage"], summary="Validate availability and switch default model (with strength/cost warnings)", dependencies=[Depends(_require_auth)])
+    @app.put("/api/v1/llm/models/{model_id}", tags=["7. M5 LLM Gateway"], summary="Update model pricing, tier, or enabled status", dependencies=[Depends(_require_auth)])
+    async def update_llm_model(model_id: str, body: LLMModelUpdate) -> dict[str, Any]:
+        return await registry_svc.update_model(
+            model_id,
+            provider=body.provider,
+            model_name=body.model_name,
+            tier=body.tier,
+            input_cost_per_1k=body.input_cost_per_1k,
+            output_cost_per_1k=body.output_cost_per_1k,
+            api_key_env_var=body.api_key_env_var,
+            is_enabled=body.is_enabled,
+        )
+
+    @app.put("/api/v1/llm/default-model", tags=["7. M5 LLM Gateway"], summary="Switch default model (validates & warns)", dependencies=[Depends(_require_auth)])
     async def set_default_llm_model(body: LLMDefaultModelRequest) -> dict[str, Any]:
         return await registry_svc.set_default_model(body.model_id)
 
-    @app.patch("/api/v1/llm/settings", tags=["10. M5 LLM Gateway & Usage"], summary="Update runtime retry & fallback configuration", dependencies=[Depends(_require_auth)])
+    @app.patch("/api/v1/llm/settings", tags=["7. M5 LLM Gateway"], summary="Configure retries & fallbacks", dependencies=[Depends(_require_auth)])
     async def update_llm_settings(body: LLMSettingsPatch) -> dict[str, Any]:
         updates: dict[str, Any] = {}
         if body.llm_retry_count is not None:
@@ -734,36 +657,36 @@ def create_app(
             "llm_fallback_on": list(active.llm_fallback_on),
         }
 
-    @app.get("/api/v1/llm/usage", tags=["10. M5 LLM Gateway & Usage"], summary="List individual LLM requests & attempt records (including failures/fallbacks)", dependencies=[Depends(_require_auth)])
+    @app.get("/api/v1/llm/usage", tags=["7. M5 LLM Gateway"], summary="List per-attempt LLM usage records", dependencies=[Depends(_require_auth)])
     async def list_llm_usage(limit: int = Query(default=50, ge=1, le=500)) -> list[dict[str, Any]]:
         return await gateway_svc.list_usage(limit=limit)
 
-    @app.get("/api/v1/llm/usage/summary", tags=["10. M5 LLM Gateway & Usage"], summary="Get total LLM cost, token counts & breakdown by model/assistant", dependencies=[Depends(_require_auth)])
+    @app.get("/api/v1/llm/usage/summary", tags=["7. M5 LLM Gateway"], summary="Get total LLM cost & token summary", dependencies=[Depends(_require_auth)])
     async def llm_usage_summary() -> dict[str, Any]:
         return await gateway_svc.usage_summary()
 
     # ------------------------------------------------------------------
-    # 11. M5 Assistants & Chats
+    # 8. M5 Assistants
     # ------------------------------------------------------------------
-    @app.post("/api/v1/assistants/chat", tags=["11. M5 Assistants & Chats"], summary="Chat with general, personalised, calendar, or task LangGraph assistant", dependencies=[Depends(_require_auth)])
-    async def chat_with_assistant(body: AssistantChatRequest) -> dict[str, Any]:
-        return await assistant_svc.chat(
+    @app.post("/api/v1/assistants/chat", tags=["8. M5 Assistants"], summary="Chat with an assistant (returns LLM message only)", dependencies=[Depends(_require_auth)])
+    async def chat_with_assistant(body: AssistantChatRequest) -> JSONResponse:
+        res = await assistant_svc.chat(
             assistant_name=body.assistant,
             message=body.message,
             conversation_id=body.conversation_id,
             model_id=body.model_id,
             run_id=_REQUEST_ID.get() or None,
         )
+        headers = {"X-Conversation-ID": res["conversation_id"]}
+        if res["warnings"]:
+            headers["X-Model-Warnings"] = "; ".join(res["warnings"])
+        return JSONResponse(content={"message": res["reply"]}, headers=headers)
 
-    @app.get("/api/v1/conversations", tags=["11. M5 Assistants & Chats"], summary="List saved M2 conversations", dependencies=[Depends(_require_auth)])
-    async def list_conversations(limit: int = Query(default=50, ge=1, le=200)) -> list[dict[str, Any]]:
-        return await repo.list_conversations(limit=limit)
-
-    @app.get("/api/v1/conversations/{conversation_id}", tags=["11. M5 Assistants & Chats"], summary="Read a conversation with all persisted turns", dependencies=[Depends(_require_auth)])
+    @app.get("/api/v1/conversations/{conversation_id}", tags=["8. M5 Assistants"], summary="Read saved conversation history", dependencies=[Depends(_require_auth)])
     async def get_conversation(conversation_id: str) -> dict[str, Any]:
         return await repo.get_conversation(conversation_id)
 
-    @app.get("/api/v1/memory-facts", tags=["11. M5 Assistants & Chats"], summary="List saved user preferences and memory rules", dependencies=[Depends(_require_auth)])
+    @app.get("/api/v1/memory-facts", tags=["8. M5 Assistants"], summary="List saved user preferences", dependencies=[Depends(_require_auth)])
     async def list_memory_facts(subject: str | None = Query(default=None)) -> list[dict[str, Any]]:
         return await repo.list_memory_facts(subject=subject)
 

@@ -266,8 +266,87 @@ class ModelRegistryService:
             await sess.commit()
             return self._row_to_dict(row)
 
-    async def set_default_model(self, model_id: str) -> dict[str, Any]:
-        """Validate availability and emit strength/cost warnings before changing default model."""
+    async def update_model(
+        self,
+        model_id: str,
+        *,
+        provider: str | None = None,
+        model_name: str | None = None,
+        tier: int | None = None,
+        input_cost_per_1k: float | None = None,
+        output_cost_per_1k: float | None = None,
+        api_key_env_var: str | None = None,
+        is_enabled: bool | None = None,
+    ) -> dict[str, Any]:
+        """Update an existing model's configuration, pricing, or enabled status."""
+        await self.seed_defaults()
+        async with self._sessions() as sess:
+            row = (
+                await sess.execute(select(LLMModelRow).where(LLMModelRow.id == model_id))
+            ).scalar_one_or_none()
+            if row is None:
+                raise NotFoundError("llm_model", model_id)
+            if provider is not None:
+                row.provider = provider.strip().lower()
+            if model_name is not None:
+                row.model_name = model_name.strip()
+            if tier is not None:
+                row.tier = tier
+            if input_cost_per_1k is not None:
+                row.input_cost_per_1k = input_cost_per_1k
+            if output_cost_per_1k is not None:
+                row.output_cost_per_1k = output_cost_per_1k
+            if api_key_env_var is not None:
+                row.api_key_env_var = api_key_env_var.strip()
+            if is_enabled is not None:
+                row.is_enabled = is_enabled
+            row.updated_at = utc_now()
+            await sess.commit()
+            return self._row_to_dict(row)
+
+    async def list_providers(self) -> list[dict[str, Any]]:
+        """List registered providers, availability/API-key status, and their models + pricing."""
+        models = await self.list_models()
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for m in models:
+            grouped.setdefault(m["provider"], []).append(m)
+
+        providers: list[dict[str, Any]] = []
+        for provider_name, p_models in grouped.items():
+            env_var = next((m["api_key_env_var"] for m in p_models if m["api_key_env_var"]), "")
+            has_key = bool(env_var and os.environ.get(env_var, "").strip())
+            providers.append(
+                {
+                    "provider": provider_name,
+                    "available": any(m["available"] for m in p_models),
+                    "api_key_env_var": env_var or None,
+                    "has_api_key": has_key,
+                    "models": p_models,
+                }
+            )
+        return providers
+
+    @staticmethod
+    def _compare_warnings(current_default: LLMModelRow | None, target: LLMModelRow) -> list[str]:
+        warnings: list[str] = []
+        if current_default and current_default.id != target.id:
+            if target.tier > current_default.tier:
+                warnings.append(
+                    f"Model '{target.id}' (tier {target.tier}) is notably stronger than "
+                    f"'{current_default.id}' (tier {current_default.tier})."
+                )
+            old_price = current_default.input_cost_per_1k + current_default.output_cost_per_1k
+            new_price = target.input_cost_per_1k + target.output_cost_per_1k
+            if old_price > 0 and new_price >= 2.0 * old_price:
+                ratio = round(new_price / old_price, 1)
+                warnings.append(
+                    f"Model '{target.id}' is ~{ratio}x more expensive per 1k tokens than "
+                    f"'{current_default.id}'."
+                )
+        return warnings
+
+    async def validate_model_selection(self, model_id: str) -> list[str]:
+        """Ensure a requested model is enabled/available and return tier/cost warnings."""
         await self.seed_defaults()
         async with self._sessions() as sess:
             rows = (await sess.execute(select(LLMModelRow))).scalars().all()
@@ -283,24 +362,15 @@ class ModelRegistryService:
                     status_code=400,
                     details={"model_id": model_id},
                 )
-
             current_default = next((r for r in rows if r.is_default), None)
-            warnings: list[str] = []
-            if current_default and current_default.id != target.id:
-                if target.tier > current_default.tier:
-                    warnings.append(
-                        f"Model '{target.id}' (tier {target.tier}) is notably stronger than "
-                        f"'{current_default.id}' (tier {current_default.tier})."
-                    )
-                old_price = current_default.input_cost_per_1k + current_default.output_cost_per_1k
-                new_price = target.input_cost_per_1k + target.output_cost_per_1k
-                if old_price > 0 and new_price >= 2.0 * old_price:
-                    ratio = round(new_price / old_price, 1)
-                    warnings.append(
-                        f"Model '{target.id}' is ~{ratio}x more expensive per 1k tokens than "
-                        f"'{current_default.id}'."
-                    )
+            return self._compare_warnings(current_default, target)
 
+    async def set_default_model(self, model_id: str) -> dict[str, Any]:
+        """Validate availability and emit strength/cost warnings before changing default model."""
+        warnings = await self.validate_model_selection(model_id)
+        async with self._sessions() as sess:
+            rows = (await sess.execute(select(LLMModelRow))).scalars().all()
+            target = next(r for r in rows if r.id == model_id)
             for r in rows:
                 r.is_default = r.id == target.id
                 if r.id == target.id:
