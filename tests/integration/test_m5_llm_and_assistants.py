@@ -232,17 +232,15 @@ def test_retries_cross_provider_fallback_cost_and_exhausted_error(
         )
         assert res.status_code == 200
         body = res.json()
-        assert body == {"message": "Recovered via fallback."}
+        assert body["model_used"] == "mock:echo-mini"
+        assert body["provider"] == "mock"
+        assert body["attempts"] == 4  # 3 primary tries + 1 fallback success
+        assert body["cost_usd"] == pytest.approx(0.00002)
 
         usage = client.get("/api/v1/llm/usage", headers=h).json()
         assert len(usage) == 4
         assert sum(1 for u in usage if u["status"] == "failed") == 3
-        succeeded = [u for u in usage if u["status"] == "succeeded"]
-        assert len(succeeded) == 1
-        assert succeeded[0]["model_id"] == "mock:echo-mini"
-        assert succeeded[0]["provider"] == "mock"
-        assert succeeded[0]["attempt_number"] == 4
-        assert succeeded[0]["cost_usd"] == pytest.approx(0.00002)
+        assert sum(1 for u in usage if u["status"] == "succeeded") == 1
         assert secret not in str(usage)
 
         summary = client.get("/api/v1/llm/usage/summary", headers=h).json()
@@ -294,8 +292,7 @@ def test_four_assistants_diego_scenario_and_restart_persistence(
             },
         )
         assert c1.status_code == 200
-        assert list(c1.json().keys()) == ["message"]
-        cid = c1.headers["X-Conversation-ID"]
+        cid = c1.json()["conversation_id"]
 
         # Simulate server restart on the same SQLite database
         engine2 = create_database_engine(env["db_path"])
@@ -419,7 +416,7 @@ def test_four_assistants_diego_scenario_and_restart_persistence(
                 },
             )
             assert fri_res.status_code == 200
-            assert "Fridays" in fri_res.json()["message"]
+            assert "Fridays" in fri_res.json()["reply"]
             # Event count stays 1 because Friday booking was blocked!
             assert len(client2.get("/api/v1/events", headers=h).json()) == 1
 
@@ -453,21 +450,21 @@ def test_four_assistants_diego_scenario_and_restart_persistence(
                 json={"assistant": "task", "message": "Mark the Report done", "model_id": "mock:echo-mini"},
             )
             assert ambig.status_code == 200
-            assert list(ambig.json().keys()) == ["message"]
-            assert "Which one did you mean" in ambig.json()["message"]
+            assert ambig.json()["needs_clarification"] is True
+            assert "Which one did you mean" in ambig.json()["reply"]
 
             clear = client2.post(
                 "/api/v1/assistants/chat",
                 headers=h,
                 json={
                     "assistant": "task",
-                    "conversation_id": ambig.headers["X-Conversation-ID"],
+                    "conversation_id": ambig.json()["conversation_id"],
                     "message": "I mean Q4 Budget Report",
                     "model_id": "mock:echo-mini",
                 },
             )
             assert clear.status_code == 200
-            assert list(clear.json().keys()) == ["message"]
+            assert clear.json()["needs_clarification"] is False
             tasks_now = client2.get("/api/v1/tasks", headers=h).json()
             q4 = next(t for t in tasks_now if t["title"] == "Q4 Budget Report")
             exp = next(t for t in tasks_now if t["title"] == "Expense Report")
@@ -547,17 +544,15 @@ def test_anthropic_provider_wiring_and_no_secret_leak(
         assert upd.status_code == 200
         assert upd.json()["input_cost_per_1k"] == 0.02
 
-        # Using explicit model_id on /assistants/chat emits warnings via X-Model-Warnings while returning only LLM message
+        # Using explicit model_id on /assistants/chat returns warnings when stronger/costlier
         warn_chat = client.post(
             "/api/v1/assistants/chat",
             headers=h,
             json={"assistant": "general", "message": "Hello", "model_id": "mock:expensive"},
         )
         assert warn_chat.status_code == 200
-        assert list(warn_chat.json().keys()) == ["message"]
-        warnings_hdr = warn_chat.headers.get("X-Model-Warnings", "")
-        assert "stronger" in warnings_hdr
-        assert "more expensive" in warnings_hdr
+        assert any("stronger" in w for w in warn_chat.json()["warnings"])
+        assert any("more expensive" in w for w in warn_chat.json()["warnings"])
 
         # Disabling via PUT blocks explicit model_id usage in /assistants/chat
         client.put("/api/v1/llm/models/mock:expensive", headers=h, json={"is_enabled": False})

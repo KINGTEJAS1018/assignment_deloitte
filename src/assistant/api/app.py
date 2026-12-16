@@ -89,7 +89,7 @@ _OPENAPI_TAGS = [
     {"name": "5. Workspace Files", "description": "File operations strictly inside allowed workspaces."},
     {"name": "6. M4 Jobs, Realtime & Cache", "description": "Streaming (SSE/WS), feed history, jobs, schedules, uploads, hooks & briefing cache."},
     {"name": "7. M5 LLM Gateway", "description": "Providers, models/pricing, default validation/warnings, retries/fallback & cost usage."},
-    {"name": "8. M5 Assistants", "description": "LangGraph assistants (returns LLM message only), conversations & memory facts."},
+    {"name": "8. M5 Assistants", "description": "LangGraph assistants (general, personalised, calendar, task), conversations & memory facts."},
 ]
 
 
@@ -668,19 +668,15 @@ def create_app(
     # ------------------------------------------------------------------
     # 8. M5 Assistants
     # ------------------------------------------------------------------
-    @app.post("/api/v1/assistants/chat", tags=["8. M5 Assistants"], summary="Chat with an assistant (returns LLM message only)", dependencies=[Depends(_require_auth)])
-    async def chat_with_assistant(body: AssistantChatRequest) -> JSONResponse:
-        res = await assistant_svc.chat(
+    @app.post("/api/v1/assistants/chat", tags=["8. M5 Assistants"], summary="Chat with general, personalised, calendar, or task LangGraph assistant", dependencies=[Depends(_require_auth)])
+    async def chat_with_assistant(body: AssistantChatRequest) -> dict[str, Any]:
+        return await assistant_svc.chat(
             assistant_name=body.assistant,
             message=body.message,
             conversation_id=body.conversation_id,
             model_id=body.model_id,
             run_id=_REQUEST_ID.get() or None,
         )
-        headers = {"X-Conversation-ID": res["conversation_id"]}
-        if res["warnings"]:
-            headers["X-Model-Warnings"] = "; ".join(res["warnings"])
-        return JSONResponse(content={"message": res["reply"]}, headers=headers)
 
     @app.get("/api/v1/conversations/{conversation_id}", tags=["8. M5 Assistants"], summary="Read saved conversation history", dependencies=[Depends(_require_auth)])
     async def get_conversation(conversation_id: str) -> dict[str, Any]:
