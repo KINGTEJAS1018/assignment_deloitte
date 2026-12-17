@@ -1,6 +1,7 @@
 # Local Desktop Assistant — One-Stop Milestone Reference (M1–M7)
 
 > **Purpose:** Single complete engineering & evaluation guide for **Milestones 1 through 7** of `D:\Projects\Assignment Deloitte`. Every module, workflow diagram, business rule, data flow, database table, and **Why / How / When** decision below maps directly to the implemented code and tests (`53 passed`).
+> For copy-paste Swagger UI requests during live demos, see [swagger-demo-guide.md](file:///D:/Projects/Assignment%20Deloitte/docs/swagger-demo-guide.md) and [README.md](file:///D:/Projects/Assignment%20Deloitte/README.md).
 
 ---
 
@@ -209,13 +210,13 @@ flowchart LR
     Exec -->|"Exhausted"| DLQ["status = dead_letter"]
     Exec --> Feed["LiveProgressFeed (pub/sub + history=200)"]
     Uploads["Chunked Upload (offset check + magic-byte safety check)"] --> Feed
-    Feed --> Clients["SSE (/api/v1/feed, /stream/text) and WebSocket (/api/v1/ws/stream)"]
+    Feed --> Clients["SSE (/api/v1/stream/text), WebSocket (/api/v1/ws/stream), and /api/v1/feed/history"]
 ```
 
 #### Functionalities, Business Logic & Data Flow
 1. **Persistent Priority Job Queue (`JobQueueService`):** Jobs run in priority order (`1` highest to `10`), capped by `asyncio.Semaphore(max_concurrent_jobs)` so background jobs never starve interactive endpoints. Exponential backoff retries move to `dead_letter` after `max_attempts`. Crashed `running` jobs reset cleanly on startup via `recover_interrupted()`.
 2. **Timezone-Aware Scheduler (`SchedulerService`):** Evaluates `scheduled_jobs` in IANA `ZoneInfo` and supports catch-up policies when the laptop wakes from sleep: `run_late` (fire once and advance), `drop` (skip missed occurrences), and `merge` (collapse overdue occurrences into one run carrying `merged_count`).
-3. **Unified Streaming & Live Feed (`LiveProgressFeed`):** Provides token streaming via SSE (`/api/v1/stream/text`) and WebSocket (`/api/v1/ws/stream`) with disconnect cancellation, plus `/api/v1/feed` and `/api/v1/feed/history` broadcasting job, upload, stream, RAG, and workflow events.
+3. **Unified Streaming & Live Feed (`LiveProgressFeed`):** Provides token streaming via SSE (`/api/v1/stream/text`) and WebSocket (`/api/v1/ws/stream`) with disconnect cancellation, plus `/api/v1/feed/history` broadcasting recent job, upload, stream, RAG, and workflow events.
 4. **Resumable Safety-Checked Uploads (`UploadService`):** Chunked `init` → `chunk(offset)` → `finalize` flow validates offset contiguity, enforces `WorkspaceBoundary`, blocks executable signatures (`MZ`, `#!`) and mismatched PDF headers, and optionally triggers an `import_document` job.
 5. **Mutation-Epoch Cache (`CacheService`):** Tags `/api/v1/briefing` cache entries with TTL + `_data_epoch` (count + max `updated_at` across `notes`, `tasks`, `events`). Any write immediately invalidates stale cache entries automatically.
 
@@ -329,7 +330,7 @@ flowchart TD
 | **3. Notes & Search** | `POST/GET /notes`, `PATCH/DELETE /notes/{note_id}`, `GET /notes/{id}/history`, `POST /notes/{id}/restore/{ver}`, `GET /search` | M2 + M3 |
 | **4. Calendar** | `POST/GET /events`, `PATCH /events/{event_id}` | M2 + M3 |
 | **5. Workspace Files** | `GET/POST/DELETE /files`, `GET /files/content` | M3 |
-| **6. M4 Jobs, Realtime & Cache** | `GET /stream/text`, `WS /ws/stream`, `GET /feed`, `GET /feed/history`, `GET /hooks`, `GET /briefing`, `POST/GET /jobs`, `POST /jobs/{id}/cancel`, `POST/GET /schedules`, `POST/GET/PUT /uploads/*` | M4 |
+| **6. M4 Jobs, Realtime & Cache** | `GET /stream/text`, `WS /ws/stream`, `GET /feed/history`, `GET /hooks`, `GET /briefing`, `POST/GET /jobs`, `POST /jobs/{id}/cancel`, `POST/GET /schedules`, `POST/GET/PUT /uploads/*` | M4 |
 | **7. M5 LLM Gateway** | `GET /llm/providers`, `GET/POST /llm/models`, `PUT /llm/models/{id}`, `PUT /llm/default-model`, `PATCH /llm/settings`, `GET /llm/usage`, `GET /llm/usage/summary` | M5 |
 | **8. M5 Assistants** | `POST /assistants/chat`, `GET /conversations/{id}`, `GET /memory-facts` | M5 |
 | **9. M6 & M7 Prototype** | `POST /rag/index`, `POST /rag/ask`, `POST /workflows/meeting-analyze`, `GET /workflows/runs/{thread_id}`, `POST /memory-facts`, `GET /memory-facts/{id}/why`, `DELETE /memory-facts/{id}` | M6 + M7 |
@@ -346,3 +347,12 @@ flowchart TD
   .\.venv\Scripts\python.exe -m pytest -v
   .\.venv\Scripts\uvicorn.exe main:app --reload
   ```
+
+---
+
+## 6. Quick Live Evaluation Runbook & Common Pitfalls
+
+1. **Setup `.env` cleanly:** Ensure `ASSISTANT_DATA_DIR=./data` (so `data/workspace`—where [example.txt](file:///D:/Projects/Assignment%20Deloitte/data/workspace/example.txt) lives—is allowed) and `ASSISTANT_LLM_FALLBACK_MODELS=mock:echo-mini` (works offline even if `ANTHROPIC_API_KEY` is blank).
+2. **Verify offline tests first:** `.\.venv\Scripts\python.exe -m pytest -v` (`53 passed`) and `.\.venv\Scripts\python.exe -m alembic current` (`0006 (head)`).
+3. **JSON Paths in Swagger UI:** Always use `"."` or forward slashes (`"D:/Projects/Assignment Deloitte/data/workspace"`)—single `\` causes JSON `422 Invalid \escape`.
+4. **Demo sequence:** Follow [swagger-demo-guide.md](file:///D:/Projects/Assignment%20Deloitte/docs/swagger-demo-guide.md) from section `1` through `9` (`POST /rag/index` → `POST /rag/ask` → `POST /workflows/meeting-analyze` → `GET /workflows/runs/{thread_id}` → `POST /memory-facts` → `GET /memory-facts/{id}/why` → `DELETE /memory-facts/{id}`).
