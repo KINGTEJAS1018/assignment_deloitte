@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime
-from typing import Any, TypedDict
+from typing import Any, Awaitable, Callable, TypedDict
 
 from langchain_core.messages import (
     AIMessage,
@@ -45,6 +45,7 @@ class _GraphState(TypedDict):
     attempts: int
     needs_clarification: bool
     tool_events: list[dict[str, Any]]
+    attempts_detail: list[dict[str, Any]]
     iterations: int
 
 
@@ -201,6 +202,8 @@ class AssistantOrchestrator:
             async def list_task_items(status: str | None = None) -> str:
                 """List tasks from M3 TaskService."""
                 items = await self._tasks.list(status=status)
+                if isinstance(items, dict):
+                    items = items["items"]
                 return json.dumps(items, ensure_ascii=False)
 
             @tool
@@ -208,13 +211,13 @@ class AssistantOrchestrator:
                 """Update a task matching query; asks for clarification if multiple tasks/notes match."""
                 tasks = [
                     t
-                    for t in await self._tasks.list()
+                    for t in (lambda page: page["items"] if isinstance(page, dict) else page)(await self._tasks.list())
                     if query.lower() in t["title"].lower()
                     or query.lower() in t.get("description", "").lower()
                 ]
                 notes = [
                     n
-                    for n in await self._notes.list()
+                    for n in (lambda page: page["items"] if isinstance(page, dict) else page)(await self._notes.list())
                     if query.lower() in n["title"].lower()
                     or query.lower() in n.get("content", "").lower()
                 ]
@@ -301,6 +304,7 @@ class AssistantOrchestrator:
         conversation_id: str | None = None,
         model_id: str | None = None,
         run_id: str | None = None,
+        on_token: Callable[[str], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         name = assistant_name.strip().lower()
         if name not in VALID_ASSISTANTS:
@@ -365,6 +369,7 @@ class AssistantOrchestrator:
                 reason=state["reason"],
                 tools=tools_for_runtime or None,
                 run_id=state["run_id"],
+                on_token=on_token,
             )
             return {
                 "messages": state["messages"] + [res.message],
@@ -375,6 +380,7 @@ class AssistantOrchestrator:
                 "output_tokens": state["output_tokens"] + res.output_tokens,
                 "cost_usd": round(state["cost_usd"] + res.cost_usd, 8),
                 "attempts": state["attempts"] + res.attempts,
+                "attempts_detail": await self._gateway.list_usage_for_run(state["run_id"]),
                 "iterations": state["iterations"] + 1,
             }
 
@@ -463,6 +469,7 @@ class AssistantOrchestrator:
                 "output_tokens": 0,
                 "cost_usd": 0.0,
                 "attempts": 0,
+                "attempts_detail": [],
                 "needs_clarification": False,
                 "tool_events": [],
                 "iterations": 0,
@@ -479,6 +486,7 @@ class AssistantOrchestrator:
             "output_tokens": final_state["output_tokens"],
             "cost_usd": final_state["cost_usd"],
             "attempts": final_state["attempts"],
+            "attempts_detail": final_state["attempts_detail"],
             "needs_clarification": final_state["needs_clarification"],
             "tool_events": final_state["tool_events"],
             "warnings": warnings,

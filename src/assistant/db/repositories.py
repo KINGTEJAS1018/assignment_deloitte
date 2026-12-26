@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
@@ -317,7 +317,7 @@ class AssistantRepository:
                 entity_type="note",
                 entity_id=row.id,
                 title=row.title,
-                body=f"{row.content}\n{' '.join(tag_list)}",
+                body=f"{row.content}\n{' '.join(tag_list)} {row.title}",
             )
             await sess.commit()
             return snap
@@ -332,13 +332,28 @@ class AssistantRepository:
                 raise NotFoundError("note", note_id)
             return self._note_dict(row)
 
-    async def list_notes(self, *, include_deleted: bool = False) -> list[dict[str, Any]]:
+    async def list_notes(
+        self, *, include_deleted: bool = False, q: str | None = None,
+        sort_by: str = "updated_at", descending: bool = True,
+        offset: int = 0, limit: int | None = None,
+    ) -> list[dict[str, Any]] | dict[str, Any]:
         async with self._sessions() as sess:
-            stmt = select(NoteRow).order_by(NoteRow.updated_at.desc())
+            columns = {"updated_at": NoteRow.updated_at, "created_at": NoteRow.created_at, "title": NoteRow.title}
+            filters = []
             if not include_deleted:
-                stmt = stmt.where(NoteRow.deleted_at.is_(None))
-            rows = (await sess.execute(stmt)).scalars().all()
-            return [self._note_dict(r) for r in rows]
+                filters.append(NoteRow.deleted_at.is_(None))
+            if q and q.strip():
+                pattern = f"%{q.strip()}%"
+                filters.append(or_(NoteRow.title.ilike(pattern), NoteRow.content.ilike(pattern)))
+            stmt = select(NoteRow).where(*filters)
+            total = await sess.scalar(select(func.count()).select_from(stmt.subquery()))
+            order_column = columns[sort_by]
+            stmt = stmt.order_by(order_column.desc() if descending else order_column.asc(), NoteRow.id.asc())
+            rows = (await sess.execute(stmt.offset(offset).limit(limit))).scalars().all()
+            items = [self._note_dict(r) for r in rows]
+            if limit is None and not q and not offset and sort_by == "updated_at" and descending and not include_deleted:
+                return items
+            return {"items": items, "total": total or 0, "offset": offset, "limit": limit}
 
     async def update_note(
         self,
@@ -452,7 +467,7 @@ class AssistantRepository:
                 entity_type="note",
                 entity_id=row.id,
                 title=row.title,
-                body=f"{row.content}\n{' '.join(tags)}",
+                body=f"{row.content}\n{' '.join(tags)} {row.title}",
             )
             await self._add_history(
                 sess,
@@ -555,7 +570,7 @@ class AssistantRepository:
                 entity_type="task",
                 entity_id=row.id,
                 title=row.title,
-                body=row.description,
+                body=f"{row.description} {row.title}",
             )
             await sess.commit()
             return snap
@@ -571,16 +586,29 @@ class AssistantRepository:
             return self._task_dict(row)
 
     async def list_tasks(
-        self, *, status: str | None = None, include_deleted: bool = False
-    ) -> list[dict[str, Any]]:
+        self, *, status: str | None = None, include_deleted: bool = False,
+        q: str | None = None, sort_by: str = "updated_at", descending: bool = True,
+        offset: int = 0, limit: int | None = None,
+    ) -> list[dict[str, Any]] | dict[str, Any]:
         async with self._sessions() as sess:
-            stmt = select(TaskRow).order_by(TaskRow.priority.asc(), TaskRow.updated_at.desc())
+            columns = {"updated_at": TaskRow.updated_at, "created_at": TaskRow.created_at, "title": TaskRow.title, "priority": TaskRow.priority, "due_at": TaskRow.due_at}
+            filters = []
             if not include_deleted:
-                stmt = stmt.where(TaskRow.deleted_at.is_(None))
+                filters.append(TaskRow.deleted_at.is_(None))
             if status is not None:
-                stmt = stmt.where(TaskRow.status == status)
-            rows = (await sess.execute(stmt)).scalars().all()
-            return [self._task_dict(r) for r in rows]
+                filters.append(TaskRow.status == status)
+            if q and q.strip():
+                pattern = f"%{q.strip()}%"
+                filters.append(or_(TaskRow.title.ilike(pattern), TaskRow.description.ilike(pattern)))
+            stmt = select(TaskRow).where(*filters)
+            total = await sess.scalar(select(func.count()).select_from(stmt.subquery()))
+            order_column = columns[sort_by]
+            stmt = stmt.order_by(order_column.desc() if descending else order_column.asc(), TaskRow.id.asc())
+            rows = (await sess.execute(stmt.offset(offset).limit(limit))).scalars().all()
+            items = [self._task_dict(r) for r in rows]
+            if limit is None and not q and not offset and sort_by == "updated_at" and descending and status is None:
+                return items
+            return {"items": items, "total": total or 0, "offset": offset, "limit": limit}
 
     async def update_task(
         self,
@@ -663,7 +691,7 @@ class AssistantRepository:
                 entity_type="task",
                 entity_id=row.id,
                 title=row.title,
-                body=row.description,
+                body=f"{row.description} {row.title}",
             )
             await sess.commit()
             return MergeOutcome(record=snap, had_conflict=had_conflict, conflicted_fields=conflicts)
@@ -785,6 +813,7 @@ class AssistantRepository:
         end_at: datetime | None = None,
         exdates: list[str] | None = None,
         overrides: dict[str, dict[str, Any]] | None = None,
+        recurrence: dict[str, Any] | None = None,
         on_conflict: str = "auto_merge",
         changed_by: str = "system",
     ) -> MergeOutcome:
@@ -796,6 +825,7 @@ class AssistantRepository:
             "end_at": _iso(end_at),
             "exdates": exdates,
             "overrides": overrides,
+            "recurrence": recurrence,
         }
         async with self._sessions() as sess:
             row = (
@@ -840,6 +870,7 @@ class AssistantRepository:
             row.end_at = datetime.fromisoformat(merged["end_at"])
             row.exdates_json = json.dumps(merged.get("exdates", []))
             row.overrides_json = json.dumps(merged.get("overrides", {}), default=str)
+            row.recurrence_json = json.dumps(merged["recurrence"], default=str) if merged.get("recurrence") else None
             row.version += 1
             row.updated_at = utc_now()
 
@@ -899,7 +930,7 @@ class AssistantRepository:
                 )
                 sess.add(mrow)
                 await self._sync_fts(
-                    sess, entity_type="message", entity_id=mid, title=title, body=m["content"]
+                    sess, entity_type="message", entity_id=mid, title=title, body=f"{m['content']} {title}"
                 )
                 msg_dicts.append({"id": mid, "role": m["role"], "content": m["content"]})
             await sess.commit()
@@ -974,7 +1005,7 @@ class AssistantRepository:
                 entity_type="message",
                 entity_id=mid,
                 title=conv.title,
-                body=content,
+                body=f"{content} {conv.title}",
             )
             await sess.commit()
             return {"id": mid, "conversation_id": conversation_id, "role": role, "content": content}

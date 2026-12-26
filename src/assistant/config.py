@@ -335,6 +335,7 @@ class SettingsManager:
             "llm_retry_backoff_seconds",
             "llm_fallback_models",
             "llm_fallback_on",
+            "allowed_workspaces",
         }
     )
 
@@ -346,7 +347,6 @@ class SettingsManager:
             "api_host",
             "api_port",
             "api_token",
-            "allowed_workspaces",
         }
     )
 

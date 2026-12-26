@@ -12,7 +12,8 @@ IST = ZoneInfo("Asia/Kolkata")
 
 async def load_lumora_seed_data(repo: AssistantRepository) -> dict[str, int]:
     """Populate synthetic Lumora Systems sample data (Meera Iyer, March 2026)."""
-    if await repo.list_notes(include_deleted=True):
+    existing_notes = await repo.list_notes(include_deleted=True)
+    if existing_notes and (existing_notes.get("total", 0) if isinstance(existing_notes, dict) else len(existing_notes)):
         return {"skipped": 1}
 
     note_alpha = await repo.create_note(

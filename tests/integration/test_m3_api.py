@@ -141,6 +141,20 @@ def test_idempotency_conflict_and_history_endpoints(api_env: dict) -> None:
     assert restored["content"] == "v1"
 
 
+def test_record_paging_search_and_deleted_note_restore(api_env: dict) -> None:
+    client: TestClient = api_env["client"]
+    headers = api_env["headers"]
+    for title in ("Alpha paging", "Beta paging", "Gamma paging"):
+        assert client.post("/api/v1/tasks", headers=headers, json={"title": title}).status_code == 201
+    page = client.get("/api/v1/tasks", headers=headers, params={"q": "paging", "sort_by": "title", "descending": "false", "offset": 1, "limit": 1}).json()
+    assert page["total"] == 3 and len(page["items"]) == 1 and page["offset"] == 1
+    note = client.post("/api/v1/notes", headers=headers, json={"title": "Restore me", "content": "visible"}).json()
+    assert client.delete(f"/api/v1/notes/{note['id']}", headers=headers).status_code == 200
+    deleted = client.get("/api/v1/notes", headers=headers, params={"include_deleted": "true"}).json()
+    assert any(item["id"] == note["id"] for item in deleted["items"])
+    assert client.post(f"/api/v1/notes/{note['id']}/restore", headers=headers).status_code == 200
+
+
 def test_recurring_events_dst_overrides_and_clashes(api_env: dict) -> None:
     client: TestClient = api_env["client"]
     headers = api_env["headers"]
@@ -174,6 +188,20 @@ def test_recurring_events_dst_overrides_and_clashes(api_env: dict) -> None:
     assert [o["occurrence_key"] for o in occs] == ["2026-03-01", "2026-03-08", "2026-03-22"]
     assert occs[1]["title"] == "Moved Standup"
     assert occs[2]["start_at"].startswith("2026-03-22T09:00:00-04:00")
+
+    one = client.patch(f"/api/v1/events/{ev.json()['event']['id']}", headers=headers,
+        json={"expected_version": 1, "edit_scope": "occurrence", "occurrence_key": "2026-03-22", "title": "Moved one"})
+    assert one.status_code == 200
+    updated = client.get("/api/v1/events", headers=headers,
+        params={"start": "2026-03-20T00:00:00Z", "end": "2026-03-24T00:00:00Z"}).json()
+    assert updated[0]["title"] == "Moved one"
+
+    split = client.patch(f"/api/v1/events/{ev.json()['event']['id']}", headers=headers,
+        json={"expected_version": 2, "edit_scope": "following", "occurrence_key": "2026-03-22", "title": "New series"})
+    assert split.status_code == 200
+    all_after = client.get("/api/v1/events", headers=headers,
+        params={"start": "2026-03-01T00:00:00Z", "end": "2026-04-01T00:00:00Z"}).json()
+    assert any(item["title"] == "New series" for item in all_after)
 
     clash = client.post(
         "/api/v1/events",

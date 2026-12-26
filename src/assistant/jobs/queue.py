@@ -338,6 +338,32 @@ class SchedulerService:
             ).scalars().all()
             return [self._to_dict(r) for r in rows]
 
+    async def update_schedule(self, schedule_id: str, **updates: Any) -> dict[str, Any]:
+        async with self._sessions() as sess:
+            row = (await sess.execute(select(ScheduledJobRow).where(ScheduledJobRow.id == schedule_id))).scalar_one_or_none()
+            if row is None:
+                raise NotFoundError("schedule", schedule_id)
+            updates = dict(updates)
+            if updates.get("timezone"):
+                try:
+                    ZoneInfo(updates["timezone"])
+                except ZoneInfoNotFoundError as exc:
+                    raise ValueError(f"Unknown IANA timezone: '{updates['timezone']}'") from exc
+            if updates.get("next_run_at") is not None:
+                dt = updates["next_run_at"]
+                tz = ZoneInfo(updates.get("timezone", row.timezone))
+                local_dt = dt.replace(tzinfo=tz) if dt.tzinfo is None else dt
+                row.next_run_at = local_dt.astimezone(timezone.utc)
+                updates.pop("next_run_at")
+            if updates.get("payload") is not None:
+                row.payload_json = json.dumps(updates.pop("payload"), default=str)
+            for name, value in updates.items():
+                if hasattr(row, name):
+                    setattr(row, name, value)
+            row.updated_at = utc_now()
+            await sess.commit()
+            return self._to_dict(row)
+
     async def tick(self, *, as_of: datetime | None = None) -> dict[str, Any]:
         """Evaluate due/missed schedules using each schedule's timezone & missed_policy."""
         now = _utc(as_of) if as_of else utc_now()

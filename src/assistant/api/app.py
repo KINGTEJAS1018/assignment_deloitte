@@ -35,11 +35,14 @@ from assistant.api.schemas import (
     RagAskRequest,
     RagIndexRequest,
     ScheduleCreate,
+    ScheduleUpdate,
+    SystemSettingsPatch,
     TaskCreate,
     TaskUpdate,
     UploadInitRequest,
+    WorkspaceRootRequest,
 )
-from assistant.config import SettingsManager
+from assistant.config import Settings, SettingsManager
 from assistant.db.migrations import current_revision
 from assistant.db.repositories import AssistantRepository
 from assistant.errors import AccessDeniedError, AssistantError, ConflictError, RateLimitError
@@ -161,6 +164,18 @@ def create_app(
         resolved_db, gateway_svc, task_svc, feed=progress_feed
     )
     memory_svc = memory_control or MemoryControlService(repo._sessions)
+    assistant_streams: dict[str, dict[str, Any]] = {}
+
+    def _stream_event(stream_id: str, cursor: int, event: str, data: dict[str, Any]) -> str:
+        return (
+            f"id: {cursor}\nevent: {event}\ndata: "
+            + json.dumps({"stream_id": stream_id, "cursor": cursor, **data}, ensure_ascii=False)
+            + "\n\n"
+        )
+
+    def _append_stream_event(stream: dict[str, Any], event: str, data: dict[str, Any]) -> None:
+        cursor = len(stream["events"]) + 1
+        stream["events"].append((cursor, event, data))
 
     def _error_json(http_status: int, code: str, message: str, details: dict[str, Any] | None = None) -> JSONResponse:
         token = settings_manager.current.api_token
@@ -267,6 +282,62 @@ def create_app(
     async def health() -> dict[str, str]:
         return {"status": "ok", "api_version": "v1"}
 
+    def settings_view(active: Settings) -> dict[str, Any]:
+        editable = tuple(SystemSettingsPatch.model_fields)
+        return {
+            "values": {
+                "app_name": active.app_name,
+                "environment": active.environment,
+                "data_dir": str(active.data_dir),
+                "api_host": active.api_host,
+                "api_port": active.api_port,
+                "allowed_workspaces": [str(path) for path in active.allowed_workspaces],
+                **{name: getattr(active, name) for name in editable},
+            },
+            "editable": list(editable),
+            "restart_required": sorted(SettingsManager.RESTART_REQUIRED),
+            "changes_persist_on_restart": False,
+        }
+
+    @app.get("/api/v1/system/settings", tags=["1. System"], dependencies=[Depends(_require_auth)])
+    async def get_system_settings() -> dict[str, Any]:
+        return settings_view(settings_manager.current)
+
+    @app.patch("/api/v1/system/settings", tags=["1. System"], dependencies=[Depends(_require_auth)])
+    async def patch_system_settings(body: SystemSettingsPatch) -> dict[str, Any]:
+        updates = body.model_dump(exclude_none=True)
+        active = settings_manager.reload(updates) if updates else settings_manager.current
+        return settings_view(active)
+
+    @app.get("/api/v1/workspaces", tags=["5. Workspace Files"], summary="List approved workspace roots", dependencies=[Depends(_require_auth)])
+    async def list_workspaces() -> dict[str, Any]:
+        return {"items": [str(path) for path in boundary.allowed_roots]}
+
+    @app.post("/api/v1/workspaces", tags=["5. Workspace Files"], summary="Approve a workspace root", dependencies=[Depends(_require_auth)])
+    async def add_workspace(body: WorkspaceRootRequest) -> dict[str, Any]:
+        candidate = Path(body.path).expanduser().resolve()
+        if not candidate.exists() or not candidate.is_dir():
+            raise AssistantError(
+                "Workspace path must be an existing directory.",
+                code="invalid_workspace",
+                status_code=422,
+            )
+        roots = list(boundary.allowed_roots)
+        if candidate not in roots:
+            roots.append(candidate)
+            active = settings_manager.reload({"allowed_workspaces": tuple(roots)})
+            boundary.replace_roots(active.allowed_workspaces)
+        return {"items": [str(path) for path in boundary.allowed_roots]}
+
+    @app.delete("/api/v1/workspaces", tags=["5. Workspace Files"], summary="Remove an approved workspace root", dependencies=[Depends(_require_auth)])
+    async def remove_workspace(path: str = Query(min_length=1, max_length=1000)) -> dict[str, Any]:
+        candidate = Path(path).expanduser().resolve()
+        roots = [root for root in boundary.allowed_roots if root != candidate]
+        if len(roots) != len(boundary.allowed_roots):
+            active = settings_manager.reload({"allowed_workspaces": tuple(roots)})
+            boundary.replace_roots(active.allowed_workspaces)
+        return {"items": [str(item) for item in boundary.allowed_roots]}
+
     @app.get("/api/v1/system/info", tags=["1. System"], summary="Inspect config, Alembic revision & recent runs", dependencies=[Depends(_require_auth)])
     async def system_info() -> dict[str, Any]:
         s = settings_manager.current
@@ -305,8 +376,19 @@ def create_app(
         )
 
     @app.get("/api/v1/tasks", tags=["2. Tasks"], summary="List tasks", dependencies=[Depends(_require_auth)])
-    async def list_tasks(status_filter: str | None = Query(default=None, alias="status")) -> list[dict[str, Any]]:
-        return await task_svc.list(status=status_filter)
+    async def list_tasks(
+        status_filter: str | None = Query(default=None, alias="status"),
+        q: str | None = Query(default=None, max_length=500),
+        sort_by: str = Query(default="updated_at", pattern="^(updated_at|created_at|title|priority|due_at)$"),
+        descending: bool | None = None, offset: int | None = Query(default=None, ge=0, le=1_000_000),
+        limit: int | None = Query(default=None, ge=1, le=200), include_deleted: bool = False,
+    ) -> Any:
+        legacy = all(value is None for value in (q, descending, offset, limit)) and not include_deleted and status_filter is None
+        result = await task_svc.list(status=status_filter, q=q, sort_by=sort_by,
+                                     descending=True if descending is None else descending,
+                                     offset=0 if offset is None else offset, limit=limit,
+                                     include_deleted=include_deleted)
+        return result["items"] if legacy and not include_deleted and isinstance(result, dict) else result
 
     @app.patch("/api/v1/tasks/{task_id}", tags=["2. Tasks"], summary="Update task (optimistic merge)", dependencies=[Depends(_require_auth)])
     async def update_task(
@@ -350,21 +432,37 @@ def create_app(
         )
 
     @app.get("/api/v1/notes", tags=["3. Notes & Search"], summary="List active notes", dependencies=[Depends(_require_auth)])
-    async def list_notes() -> list[dict[str, Any]]:
-        return await note_svc.list()
+    async def list_notes(
+        q: str | None = Query(default=None, max_length=500),
+        sort_by: str = Query(default="updated_at", pattern="^(updated_at|created_at|title)$"),
+        descending: bool | None = None, offset: int | None = Query(default=None, ge=0, le=1_000_000),
+        limit: int | None = Query(default=None, ge=1, le=200), include_deleted: bool = False,
+    ) -> Any:
+        legacy = all(value is None for value in (q, descending, offset, limit))
+        result = await note_svc.list(q=q, sort_by=sort_by, descending=True if descending is None else descending, offset=0 if offset is None else offset,
+                                   limit=limit, include_deleted=include_deleted)
+        if legacy and not include_deleted and isinstance(result, dict):
+            return result["items"]
+        return result
 
     @app.patch("/api/v1/notes/{note_id}", tags=["3. Notes & Search"], summary="Update note (3-way git-style merge)", dependencies=[Depends(_require_auth)])
-    async def update_note(note_id: str, body: NoteUpdate) -> dict[str, Any]:
-        res = await note_svc.update(note_id, **body.model_dump(), changed_by="api")
-        return {
-            "record": res.record,
-            "had_conflict": res.had_conflict,
-            "conflicted_fields": res.conflicted_fields,
-        }
+    async def update_note(
+        note_id: str, body: NoteUpdate, request: Request,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ) -> JSONResponse:
+        async def _do() -> dict[str, Any]:
+            res = await note_svc.update(note_id, **body.model_dump(), changed_by="api")
+            return {"record": res.record, "had_conflict": res.had_conflict,
+                    "conflicted_fields": res.conflicted_fields}
+        return await _idempotent(request, idempotency_key, body.model_dump(mode="json"), _do)
 
     @app.delete("/api/v1/notes/{note_id}", tags=["3. Notes & Search"], summary="Soft-delete note", dependencies=[Depends(_require_auth)])
     async def delete_note(note_id: str) -> dict[str, Any]:
         return await note_svc.delete(note_id, changed_by="api")
+
+    @app.post("/api/v1/notes/{note_id}/restore", tags=["3. Notes & Search"], summary="Restore a deleted note", dependencies=[Depends(_require_auth)])
+    async def restore_note(note_id: str) -> dict[str, Any]:
+        return await note_svc.restore(note_id, changed_by="api")
 
     @app.get("/api/v1/notes/{note_id}/history", tags=["3. Notes & Search"], summary="View note version history", dependencies=[Depends(_require_auth)])
     async def note_history(note_id: str) -> list[dict[str, Any]]:
@@ -429,6 +527,9 @@ def create_app(
             end_at=body.end_at,
             exdates=body.exdates,
             overrides=body.overrides,
+            recurrence=body.recurrence.model_dump(mode="json") if body.recurrence else None,
+            edit_scope=body.edit_scope,
+            occurrence_key=body.occurrence_key,
             on_conflict=body.on_conflict,
         )
         return {
@@ -529,8 +630,10 @@ def create_app(
         if cached is not None:
             return {**cached, "cached": True}
 
-        notes = await note_svc.list()
-        tasks = await task_svc.list()
+        notes_page = await note_svc.list(limit=200)
+        tasks_page = await task_svc.list(limit=200)
+        notes = notes_page["items"]
+        tasks = tasks_page["items"]
         events = await cal_svc.list_occurrences()
         summary = {
             "open_tasks": sum(1 for t in tasks if t["status"] in {"open", "in_progress"}),
@@ -576,6 +679,10 @@ def create_app(
     async def list_schedules() -> list[dict[str, Any]]:
         return await sched_svc.list_schedules()
 
+    @app.patch("/api/v1/schedules/{schedule_id}", tags=["6. M4 Jobs, Realtime & Cache"], summary="Update schedule settings", dependencies=[Depends(_require_auth)])
+    async def update_schedule(schedule_id: str, body: ScheduleUpdate) -> dict[str, Any]:
+        return await sched_svc.update_schedule(schedule_id, **body.model_dump(exclude_none=True))
+
     @app.post("/api/v1/uploads/init", tags=["6. M4 Jobs, Realtime & Cache"], summary="Start resumable upload", dependencies=[Depends(_require_auth)], status_code=status.HTTP_201_CREATED)
     async def init_upload(body: UploadInitRequest) -> dict[str, Any]:
         return await upload_svc.init_upload(
@@ -613,6 +720,10 @@ def create_app(
             )
             return {**info, "import_job_id": job["id"]}
         return info
+
+    @app.post("/api/v1/uploads/{upload_id}/cancel", tags=["6. M4 Jobs, Realtime & Cache"], summary="Cancel an unfinished upload", dependencies=[Depends(_require_auth)])
+    async def cancel_upload(upload_id: str) -> dict[str, Any]:
+        return await upload_svc.cancel_upload(upload_id)
 
     # ------------------------------------------------------------------
     # 7. M5 LLM Gateway
@@ -695,6 +806,99 @@ def create_app(
             model_id=body.model_id,
             run_id=_REQUEST_ID.get() or None,
         )
+
+    @app.post("/api/v1/assistants/chat/stream", tags=["8. M5 Assistants"], summary="Start a resumable live assistant-token stream", dependencies=[Depends(_require_auth)])
+    async def stream_assistant_chat(body: AssistantChatRequest) -> StreamingResponse:
+        stream_id = str(uuid.uuid4())
+        run_id = _REQUEST_ID.get() or str(uuid.uuid4())
+        stream: dict[str, Any] = {"events": [], "done": False, "task": None, "created_at": time.monotonic()}
+        assistant_streams[stream_id] = stream
+
+        async def emit_token(token: str) -> None:
+            if token == "\u0000RESET\u0000":
+                _append_stream_event(stream, "reset", {})
+            else:
+                _append_stream_event(stream, "token", {"token": token})
+
+        async def produce() -> None:
+            try:
+                result = await assistant_svc.chat(
+                    assistant_name=body.assistant,
+                    message=body.message,
+                    conversation_id=body.conversation_id,
+                    model_id=body.model_id,
+                    run_id=run_id,
+                    on_token=emit_token,
+                )
+                _append_stream_event(stream, "completed", {"result": result})
+            except asyncio.CancelledError:
+                _append_stream_event(stream, "cancelled", {})
+                raise
+            except Exception as exc:
+                _append_stream_event(
+                    stream,
+                    "failed",
+                    {
+                        "message": redact_sensitive_data(str(exc)).replace(
+                            settings_manager.current.api_token, "[REDACTED]"
+                        ),
+                        "run_id": run_id,
+                    },
+                )
+            finally:
+                stream["done"] = True
+
+        stream["task"] = asyncio.create_task(produce())
+
+        async def events() -> Any:
+            cursor = 0
+            yield _stream_event(stream_id, cursor, "started", {"run_id": run_id})
+            while not stream["done"] or cursor < len(stream["events"]):
+                ready = [item for item in stream["events"] if item[0] > cursor]
+                for next_cursor, event, data in ready:
+                    cursor = next_cursor
+                    yield _stream_event(stream_id, cursor, event, data)
+                if not ready:
+                    await asyncio.sleep(0.025)
+
+        return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/v1/assistants/streams/{stream_id}", tags=["8. M5 Assistants"], summary="Resume an assistant stream after a cursor", dependencies=[Depends(_require_auth)])
+    async def resume_assistant_stream(stream_id: str, after: int = Query(default=0, ge=0)) -> StreamingResponse:
+        stream = assistant_streams.get(stream_id)
+        if stream is None:
+            raise AssistantError(
+                "Assistant stream was not found or expired.",
+                code="stream_not_found",
+                status_code=404,
+            )
+
+        async def events() -> Any:
+            cursor = after
+            while not stream["done"] or cursor < len(stream["events"]):
+                ready = [item for item in stream["events"] if item[0] > cursor]
+                for next_cursor, event, data in ready:
+                    cursor = next_cursor
+                    yield _stream_event(stream_id, cursor, event, data)
+                if not ready:
+                    await asyncio.sleep(0.025)
+
+        return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+    @app.delete("/api/v1/assistants/streams/{stream_id}", tags=["8. M5 Assistants"], summary="Stop an active assistant stream", dependencies=[Depends(_require_auth)])
+    async def stop_assistant_stream(stream_id: str) -> dict[str, Any]:
+        stream = assistant_streams.get(stream_id)
+        if stream is None:
+            raise AssistantError(
+                "Assistant stream was not found or expired.",
+                code="stream_not_found",
+                status_code=404,
+            )
+        task = stream.get("task")
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        return {"stream_id": stream_id, "status": "cancelled" if stream["done"] else "running"}
 
     @app.get("/api/v1/conversations/{conversation_id}", tags=["8. M5 Assistants"], summary="Read saved conversation history", dependencies=[Depends(_require_auth)])
     async def get_conversation(conversation_id: str) -> dict[str, Any]:

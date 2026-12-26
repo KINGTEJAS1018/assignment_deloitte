@@ -94,10 +94,71 @@ class CalendarService:
         end_at: datetime | None = None,
         exdates: list[str] | None = None,
         overrides: dict[str, dict[str, Any]] | None = None,
+        recurrence: dict[str, Any] | None = None,
+        edit_scope: str = "series",
+        occurrence_key: str | None = None,
         on_conflict: str = "auto_merge",
     ) -> tuple[MergeOutcome, list[str]]:
         if timezone_name is not None:
             _tz(timezone_name)
+        if edit_scope not in {"occurrence", "following", "series"}:
+            raise ValueError("edit_scope must be occurrence, following, or series")
+        if edit_scope != "series":
+            if not occurrence_key:
+                raise ValueError("occurrence_key is required for occurrence and following edits")
+            event = await self._repo.get_event(event_id)
+            if not event.get("recurrence"):
+                raise ValueError("edit scopes apply only to recurring events")
+            if edit_scope == "occurrence":
+                occurrence_title = title if title is not None else event["title"]
+                occurrence_description = description if description is not None else event["description"]
+                original_start = datetime.fromisoformat(event["start_at"]).astimezone(_tz(event["timezone"]))
+                original_end = datetime.fromisoformat(event["end_at"]).astimezone(_tz(event["timezone"]))
+                override_start = _aware(start_at, timezone_name or event["timezone"]) if start_at else original_start.replace(year=int(occurrence_key[:4]), month=int(occurrence_key[5:7]), day=int(occurrence_key[8:10]))
+                override_end = _aware(end_at, timezone_name or event["timezone"]) if end_at else override_start + (original_end - original_start)
+                next_overrides = dict(event.get("overrides", {}))
+                next_overrides[occurrence_key] = {"title": occurrence_title, "description": occurrence_description,
+                                                  "start_at": override_start.isoformat(), "end_at": override_end.isoformat()}
+                res = await self._repo.update_event(event_id, expected_version=expected_version,
+                    exdates=exdates, overrides=next_overrides, on_conflict=on_conflict, changed_by="api")
+                clashes = await self.find_clashes(override_start, override_end, exclude_event_id=event_id)
+                return res, clashes
+            event_tz = _tz(event["timezone"])
+            base_start = datetime.fromisoformat(event["start_at"]).astimezone(event_tz)
+            occurrence_date = datetime.fromisoformat(f"{occurrence_key}T00:00:00").date()
+            if occurrence_date < base_start.date():
+                raise ValueError("occurrence_key must be within the event recurrence")
+            if occurrence_date > base_start.date():
+                prior_last = occurrence_date - timedelta(days=1)
+                prior_count = 0
+                cursor = base_start.date()
+                rule = event["recurrence"]
+                while cursor <= prior_last and prior_count < 1000:
+                    prior_count += 1
+                    cursor = _advance_date(cursor, rule["freq"], int(rule.get("interval", 1)))
+                prior_rule = {"freq": rule["freq"], "interval": int(rule.get("interval", 1)), "count": prior_count}
+                prior_rule["until"] = prior_last.isoformat()
+                next_rule = recurrence or dict(rule)
+                if not recurrence:
+                    next_rule = {"freq": rule["freq"], "interval": int(rule.get("interval", 1))}
+                    if rule.get("until"):
+                        next_rule["until"] = rule["until"]
+                    else:
+                        remaining = int(rule.get("count") or 500) - prior_count
+                        if remaining > 0:
+                            next_rule["count"] = remaining
+                prior_res = await self._repo.update_event(event_id, expected_version=expected_version,
+                    recurrence=prior_rule, on_conflict=on_conflict, changed_by="api")
+                next_start = datetime.combine(occurrence_date, base_start.timetz().replace(tzinfo=None), tzinfo=event_tz)
+                next_end = next_start + (datetime.fromisoformat(event["end_at"]).astimezone(event_tz) - base_start)
+                new_event = await self._repo.create_event(title=title or event["title"],
+                    description=description or event["description"], timezone_name=event["timezone"],
+                    start_at=start_at or next_start, end_at=end_at or next_end,
+                    recurrence=next_rule, changed_by="api")
+                return MergeOutcome(record={"previous_series": prior_res.record, "new_series": new_event}), []
+            return await self.update(event_id, expected_version=expected_version, title=title,
+                description=description, timezone_name=timezone_name, start_at=start_at, end_at=end_at,
+                exdates=exdates, overrides=overrides, recurrence=recurrence, edit_scope="series")
         res = await self._repo.update_event(
             event_id,
             expected_version=expected_version,
@@ -108,6 +169,7 @@ class CalendarService:
             end_at=end_at,
             exdates=exdates,
             overrides=overrides,
+            recurrence=recurrence,
             on_conflict=on_conflict,
             changed_by="api",
         )

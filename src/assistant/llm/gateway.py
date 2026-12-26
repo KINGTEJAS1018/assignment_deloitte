@@ -7,7 +7,7 @@ import os
 import re
 import uuid
 from dataclasses import dataclass
-from typing import Any, Callable, Sequence
+from typing import Any, Awaitable, Callable, Sequence
 
 from langchain_anthropic import ChatAnthropic
 from langchain_core.callbacks import CallbackManagerForLLMRun
@@ -502,6 +502,7 @@ class LLMGateway:
         reason: str = "default",
         tools: Sequence[Any] | None = None,
         run_id: str | None = None,
+        on_token: Callable[[str], Awaitable[None]] | None = None,
     ) -> GatewayResult:
         settings = self._settings.current
         primary_id = model_id or settings.llm_default_model
@@ -544,7 +545,28 @@ class LLMGateway:
                         except NotImplementedError:
                             runnable = chat_model
 
-                    ai_msg: AIMessage = await runnable.ainvoke(list(messages))
+                    if on_token is None:
+                        ai_msg: AIMessage = await runnable.ainvoke(list(messages))
+                    else:
+                        streamed: Any = None
+                        async for chunk in runnable.astream(list(messages)):
+                            streamed = chunk if streamed is None else streamed + chunk
+                            content = getattr(chunk, "content", "")
+                            if isinstance(content, str) and content:
+                                await on_token(content)
+                        if streamed is None:
+                            raise ValueError("Invalid output: empty LLM stream.")
+                        if isinstance(streamed, AIMessage):
+                            ai_msg = streamed
+                        else:
+                            ai_msg = AIMessage(
+                                content=getattr(streamed, "content", ""),
+                                additional_kwargs=getattr(streamed, "additional_kwargs", {}),
+                                response_metadata=getattr(streamed, "response_metadata", {}),
+                                usage_metadata=getattr(streamed, "usage_metadata", None),
+                                tool_calls=getattr(streamed, "tool_calls", []),
+                                invalid_tool_calls=getattr(streamed, "invalid_tool_calls", []),
+                            )
                     if not isinstance(ai_msg, AIMessage):
                         ai_msg = AIMessage(content=str(getattr(ai_msg, "content", ai_msg)))
                     out_text = str(ai_msg.content) if ai_msg.content is not None else ""
@@ -588,6 +610,10 @@ class LLMGateway:
                         selected_reason=selected_reason,
                     )
                 except Exception as exc:
+                    if on_token is not None:
+                        # A failed attempt may already have emitted partial text. Tell stream
+                        # clients to discard it before a retry or fallback begins.
+                        await on_token("\u0000RESET\u0000")
                     category = _classify_error(exc)
                     safe_err = self._scrub_secrets(str(exc))
                     await self._record_usage(
@@ -657,6 +683,17 @@ class LLMGateway:
                 }
                 for r in rows
             ]
+
+    async def list_usage_for_run(self, run_id: str | None) -> list[dict[str, Any]]:
+        if not run_id:
+            return []
+        async with self._sessions() as sess:
+            rows = (await sess.execute(select(LLMUsageRow).where(LLMUsageRow.run_id == run_id).order_by(LLMUsageRow.attempt_number.asc()))).scalars().all()
+            return [{"run_id": r.run_id, "model_id": r.model_id, "provider": r.provider,
+                     "attempt_number": r.attempt_number, "status": r.status,
+                     "input_tokens": r.input_tokens, "output_tokens": r.output_tokens,
+                     "cost_usd": r.cost_usd, "error_message": r.error_message}
+                    for r in rows]
 
     async def usage_summary(self) -> dict[str, Any]:
         async with self._sessions() as sess:

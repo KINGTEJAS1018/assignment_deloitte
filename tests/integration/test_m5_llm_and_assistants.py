@@ -8,8 +8,8 @@ import pytest
 from fastapi.testclient import TestClient
 from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage
-from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 
 from assistant.api import create_app
 from assistant.config import Settings, SettingsManager
@@ -58,6 +58,15 @@ class ScriptedChatModel(BaseChatModel):
             raise outcome
         assert isinstance(outcome, AIMessage)
         return ChatResult(generations=[ChatGeneration(message=outcome)])
+
+
+class StreamingChatModel(ScriptedChatModel):
+    """Offline model that emits two independently observable assistant chunks."""
+
+    async def _astream(self, messages: list[BaseMessage], stop: Any = None, run_manager: Any = None, **kwargs: Any):
+        yield ChatGenerationChunk(message=AIMessageChunk(content="A streamed "))
+        await asyncio.sleep(0.01)
+        yield ChatGenerationChunk(message=AIMessageChunk(content="assistant reply."))
 
 
 def _build_m5_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
@@ -236,6 +245,10 @@ def test_retries_cross_provider_fallback_cost_and_exhausted_error(
         assert body["provider"] == "mock"
         assert body["attempts"] == 4  # 3 primary tries + 1 fallback success
         assert body["cost_usd"] == pytest.approx(0.00002)
+        assert len(body["attempts_detail"]) == 4
+        assert [item["status"] for item in body["attempts_detail"]].count("failed") == 3
+        assert sum(item["cost_usd"] for item in body["attempts_detail"]) == pytest.approx(body["cost_usd"])
+        assert body["tool_events"] == []
 
         usage = client.get("/api/v1/llm/usage", headers=h).json()
         assert len(usage) == 4
@@ -563,5 +576,54 @@ def test_anthropic_provider_wiring_and_no_secret_leak(
         )
         assert blocked_chat.status_code == 400
         assert blocked_chat.json()["code"] == "model_unavailable"
+    finally:
+        asyncio.run(env["engine"].dispose())
+
+
+def test_live_assistant_stream_cursor_resume_and_workspace_administration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _build_m5_env(tmp_path, monkeypatch)
+    client: TestClient = env["client"]
+    headers = env["headers"]
+    registry: ModelRegistryService = env["registry"]
+    registry.register_mock_model(
+        "mock:echo-mini",
+        StreamingChatModel(name_label="stream", outcomes=[AIMessage(content="unused")]),
+    )
+    try:
+        response = client.post(
+            "/api/v1/assistants/chat/stream",
+            headers=headers,
+            json={"assistant": "general", "message": "Say hello", "model_id": "mock:echo-mini"},
+        )
+        assert response.status_code == 200
+        records = [line[6:] for line in response.text.splitlines() if line.startswith("data: ")]
+        payloads = [__import__("json").loads(line) for line in records]
+        started = payloads[0]
+        stream_id = started["stream_id"]
+        tokens = [item["token"] for item in payloads if "token" in item]
+        assert tokens == ["A streamed ", "assistant reply."], response.text
+        completed = next(item["result"] for item in payloads if "result" in item)
+        assert completed["reply"] == "A streamed assistant reply."
+
+        resumed = client.get(
+            f"/api/v1/assistants/streams/{stream_id}?after=1", headers=headers
+        )
+        assert resumed.status_code == 200
+        assert "A streamed " in resumed.text
+        assert "assistant reply." in resumed.text
+
+        extra_root = tmp_path / "extra-workspace"
+        extra_root.mkdir()
+        added = client.post("/api/v1/workspaces", headers=headers, json={"path": str(extra_root)})
+        assert added.status_code == 200
+        assert str(extra_root.resolve()) in added.json()["items"]
+        assert str(extra_root.resolve()) in [str(path) for path in env["mgr"].current.allowed_workspaces]
+        removed = client.delete(
+            "/api/v1/workspaces", headers=headers, params={"path": str(extra_root)}
+        )
+        assert removed.status_code == 200
+        assert str(extra_root.resolve()) not in removed.json()["items"]
     finally:
         asyncio.run(env["engine"].dispose())

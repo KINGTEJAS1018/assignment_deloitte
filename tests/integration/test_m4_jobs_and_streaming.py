@@ -232,6 +232,12 @@ def test_schedules_missed_policies_and_dst(m4_env: dict) -> None:
             missed_policy="run_late",
             next_run_at=start,
         )
+        first_schedule = next(s for s in await sched.list_schedules() if s["name"] == "RunLate Reminder")
+        changed = await sched.update_schedule(first_schedule["id"], name="Renamed reminder")
+        assert changed["name"] == "Renamed reminder" and changed["is_active"] is True
+        pause = await sched.update_schedule(first_schedule["id"], is_active=False)
+        assert pause["is_active"] is False
+        await sched.update_schedule(first_schedule["id"], is_active=True)
         await sched.create_schedule(
             name="Drop Ping",
             job_type="reminder",
@@ -267,6 +273,12 @@ def test_schedules_missed_policies_and_dst(m4_env: dict) -> None:
 def test_resumable_upload_safety_cancel_feed_and_cache(m4_env: dict) -> None:
     client: TestClient = m4_env["client"]
     headers = m4_env["headers"]
+
+    abort_upload = client.post("/api/v1/uploads/init", headers=headers,
+        json={"filename": "abort.txt", "total_bytes": 20, "target_rel_path": "imports/abort.txt"}).json()
+    aborted = client.post(f"/api/v1/uploads/{abort_upload['id']}/cancel", headers=headers)
+    assert aborted.status_code == 200 and aborted.json()["status"] == "cancelled"
+    assert client.get(f"/api/v1/uploads/{abort_upload['id']}", headers=headers).json()["status"] == "cancelled"
     workspace: Path = m4_env["workspace"]
 
     # 1. Resumable upload across 2 chunks + auto-import + cancel

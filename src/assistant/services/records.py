@@ -41,8 +41,8 @@ class TaskService:
     async def get(self, task_id: str) -> dict[str, Any]:
         return await self._repo.get_task(task_id)
 
-    async def list(self, *, status: str | None = None) -> list[dict[str, Any]]:
-        return await self._repo.list_tasks(status=status)
+    async def list(self, *, status: str | None = None, **query: Any) -> Any:
+        return await self._repo.list_tasks(status=status, **query)
 
     async def update(
         self,
@@ -106,8 +106,8 @@ class NoteService:
     async def get(self, note_id: str) -> dict[str, Any]:
         return await self._repo.get_note(note_id)
 
-    async def list(self) -> list[dict[str, Any]]:
-        return await self._repo.list_notes()
+    async def list(self, **query: Any) -> Any:
+        return await self._repo.list_notes(**query)
 
     async def update(
         self,

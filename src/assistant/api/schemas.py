@@ -5,7 +5,27 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class SystemSettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    rate_limit_per_minute: int | None = Field(default=None, ge=1, le=100_000)
+    max_request_bytes: int | None = Field(default=None, ge=512, le=50_000_000)
+    max_concurrent_jobs: int | None = Field(default=None, ge=1, le=64)
+    max_upload_bytes: int | None = Field(default=None, ge=1024, le=500_000_000)
+
+
+class RecordListQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    q: str | None = Field(default=None, max_length=500)
+    sort_by: str = Field(default="updated_at", pattern="^(updated_at|created_at|title|priority|due_at)$")
+    descending: bool = True
+    offset: int = Field(default=0, ge=0, le=1_000_000)
+    limit: int = Field(default=50, ge=1, le=200)
+    include_deleted: bool = False
 
 
 class TaskCreate(BaseModel):
@@ -121,6 +141,9 @@ class EventUpdate(BaseModel):
     )
 
     expected_version: int = Field(ge=1)
+    edit_scope: str = Field(default="series", pattern="^(occurrence|following|series)$")
+    occurrence_key: str | None = Field(default=None, pattern="^\\d{4}-\\d{2}-\\d{2}$")
+    recurrence: RecurrenceInput | None = None
     title: str | None = None
     description: str | None = None
     timezone: str | None = None
@@ -129,6 +152,14 @@ class EventUpdate(BaseModel):
     exdates: list[str] | None = None
     overrides: dict[str, dict[str, Any]] | None = None
     on_conflict: str = Field(default="auto_merge", pattern="^(auto_merge|raise)$")
+
+    @model_validator(mode="after")
+    def validate_edit_scope(self) -> "EventUpdate":
+        if self.edit_scope != "series" and not self.occurrence_key:
+            raise ValueError("occurrence_key is required for occurrence and following edits")
+        if self.edit_scope == "occurrence" and self.recurrence is not None:
+            raise ValueError("recurrence changes apply to a whole series or its future occurrences")
+        return self
 
 
 class FileWrite(BaseModel):
@@ -189,6 +220,17 @@ class ScheduleCreate(BaseModel):
     interval: int = Field(default=1, ge=1, le=365)
     missed_policy: str = Field(default="run_late", pattern="^(run_late|drop|merge)$")
     next_run_at: datetime
+
+
+class ScheduleUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=250)
+    payload: dict[str, Any] | None = None
+    timezone: str | None = None
+    freq: str | None = Field(default=None, pattern="^(once|daily|weekly|monthly)$")
+    interval: int | None = Field(default=None, ge=1, le=365)
+    missed_policy: str | None = Field(default=None, pattern="^(run_late|drop|merge)$")
+    next_run_at: datetime | None = None
+    is_active: bool | None = None
 
 
 class UploadInitRequest(BaseModel):
@@ -293,6 +335,10 @@ class AssistantChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=10000)
     conversation_id: str | None = None
     model_id: str | None = None
+
+
+class WorkspaceRootRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=1000)
 
 
 class RagIndexRequest(BaseModel):

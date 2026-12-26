@@ -13,6 +13,10 @@ class WorkspaceBoundary:
     def __init__(self, allowed_roots: tuple[Path, ...] | list[Path]) -> None:
         self.allowed_roots: list[Path] = [Path(p).expanduser().resolve() for p in allowed_roots]
 
+    def replace_roots(self, allowed_roots: tuple[Path, ...] | list[Path]) -> None:
+        """Atomically replace the user-approved roots used by all file services."""
+        self.allowed_roots = [Path(p).expanduser().resolve() for p in allowed_roots]
+
     def resolve_safe_path(self, target_path: str | Path) -> Path:
         if not self.allowed_roots:
             raise AccessDeniedError(
