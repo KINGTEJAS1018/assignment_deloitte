@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import secrets
 import time
 import uuid
@@ -34,6 +35,7 @@ from assistant.api.schemas import (
     NoteUpdate,
     RagAskRequest,
     RagIndexRequest,
+    RagQualitySet,
     ScheduleCreate,
     ScheduleUpdate,
     SystemSettingsPatch,
@@ -158,7 +160,11 @@ def create_app(
     )
     resolved_db = Path(db_path) if db_path is not None else (settings_manager.current.data_dir / "assistant.db")
     rag_svc = knowledge_service or KnowledgeService(
-        repo._sessions, boundary, gateway_svc, feed=progress_feed
+        repo._sessions,
+        boundary,
+        gateway_svc,
+        feed=progress_feed,
+        persist_directory=Path(os.environ.get("ASSISTANT_CHROMA_DIR", str(settings_manager.current.data_dir / "chroma"))),
     )
     meeting_svc = meeting_analyzer or MeetingAnalyzerService(
         resolved_db, gateway_svc, task_svc, feed=progress_feed
@@ -913,7 +919,37 @@ def create_app(
     # ------------------------------------------------------------------
     @app.post("/api/v1/rag/index", tags=["9. M6 & M7 Prototype"], summary="Incrementally index workspace documents", dependencies=[Depends(_require_auth)])
     async def rag_index(body: RagIndexRequest) -> dict[str, Any]:
-        return await rag_svc.index_folder(body.folder)
+        return await rag_svc.index_folder(body.folder, repair=body.repair)
+
+    async def index_job(jid: str, payload: dict[str, Any], step: Any) -> dict[str, Any]:
+        if not await step(jid, 0):
+            return {"cancelled": True}
+        result = await rag_svc.index_folder(payload["folder"], repair=payload.get("repair", False))
+        await step(jid, 100)
+        return result
+
+    jobs_svc.register_handler("rag_index", index_job)
+
+    @app.post("/api/v1/rag/index/jobs", dependencies=[Depends(_require_auth)])
+    async def rag_index_job(body: RagIndexRequest) -> dict[str, Any]:
+        boundary.resolve_safe_path(body.folder)
+        return await jobs_svc.enqueue("rag_index", body.model_dump())
+
+    @app.put("/api/v1/rag/quality", dependencies=[Depends(_require_auth)])
+    async def save_quality(body: RagQualitySet) -> dict[str, Any]:
+        return await rag_svc.quality("save", body.model_dump())
+
+    @app.get("/api/v1/rag/quality", dependencies=[Depends(_require_auth)])
+    async def get_quality() -> dict[str, Any]:
+        return await rag_svc.quality("get")
+
+    @app.post("/api/v1/rag/quality/run", dependencies=[Depends(_require_auth)])
+    async def run_quality(top_k: int = Query(default=4, ge=1, le=20)) -> dict[str, Any]:
+        return await rag_svc.evaluate(top_k)
+
+    @app.get("/api/v1/rag/quality/runs", dependencies=[Depends(_require_auth)])
+    async def quality_runs() -> dict[str, Any]:
+        return await rag_svc.quality("runs")
 
     @app.post("/api/v1/rag/ask", tags=["9. M6 & M7 Prototype"], summary="Ask a cited question over indexed documents", dependencies=[Depends(_require_auth)])
     async def rag_ask(body: RagAskRequest) -> dict[str, Any]:

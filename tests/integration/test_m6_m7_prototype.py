@@ -138,6 +138,21 @@ def test_m6_rag_incremental_boundary_citations_contradictions_and_unknown(
         assert idx2.json()["indexed_files"] == 0
         assert idx2.json()["skipped_unchanged"] == 2
 
+        # Reopening the app reuses persisted vectors, and missing vectors repair on a normal index.
+        import chromadb
+        import hashlib
+        collection = chromadb.PersistentClient(path=str(env["mgr"].current.data_dir / "chroma")).get_collection(
+            "knowledge_" + hashlib.sha256(b"sentence-transformers/all-MiniLM-L6-v2").hexdigest()[:16])
+        collection.delete(ids=collection.get()["ids"][:1])
+        repair = client.post("/api/v1/rag/index", headers=headers, json={"folder": "."})
+        assert repair.status_code == 200
+        assert repair.json()["indexed_files"] == 1
+        restarted = TestClient(create_app(env["mgr"], env["repo"], db_path=env["db_path"],
+            model_registry=env["registry"], llm_gateway=env["gateway"]))
+        persisted = restarted.post("/api/v1/rag/ask", headers=headers, json={"question": "Orion warehouse vendor cap"})
+        assert persisted.status_code == 200
+        assert len(persisted.json()["sources"]) == 2
+
         # 3. Ask returns cited hybrid scores + contradiction warning across versions
         ask_resp = client.post(
             "/api/v1/rag/ask",
@@ -149,6 +164,24 @@ def test_m6_rag_incremental_boundary_citations_contradictions_and_unknown(
         assert data["found"] is True
         assert len(data["sources"]) == 2
         assert data["contradictions"]
+
+        source = data["sources"][0]
+        assert source["passage_id"]
+        original = Path(source["path"]).read_text(encoding="utf-8")
+        assert original[source["start_offset"]:source["end_offset"]] == source["content"]
+        assert source["matches"]
+        quality = {"cases": [{"question": "Orion warehouse vendor cap", "expected_sources": [str(ws / "orion_v2.md")]}]}
+        assert client.put("/api/v1/rag/quality", headers=headers, json=quality).status_code == 200
+        evaluated = client.post("/api/v1/rag/quality/run", headers=headers)
+        assert evaluated.status_code == 200
+        assert evaluated.json()["score"] == 1.0
+        assert client.get("/api/v1/rag/quality/runs", headers=headers).json()["items"]
+        broken = ws / "invalid.txt"
+        broken.write_bytes(b"\xff\xfe")
+        repaired = client.post("/api/v1/rag/index", headers=headers, json={"folder": ".", "repair": True})
+        assert repaired.status_code == 200
+        assert repaired.json()["failed_files"] == 1
+        broken.unlink()
 
         # 4. Deleting a file removes its chunks on incremental re-index
         (ws / "orion_v1.md").unlink()
@@ -165,6 +198,11 @@ def test_m6_rag_incremental_boundary_citations_contradictions_and_unknown(
         assert unknown_resp.status_code == 200
         assert unknown_resp.json()["found"] is False
         assert unknown_resp.json()["sources"] == []
+        removed = client.delete("/api/v1/workspaces", headers=headers, params={"path": str(ws)})
+        assert removed.status_code == 200
+        revoked = client.post("/api/v1/rag/ask", headers=headers, json={"question": "Orion vendor cap"})
+        assert revoked.json()["sources"] == []
+
     finally:
         asyncio.run(env["engine"].dispose())
 

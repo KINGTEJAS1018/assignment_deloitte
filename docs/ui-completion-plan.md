@@ -161,7 +161,7 @@ The PDF allocates 10 days to UI work (p. 14). It assumes supporting APIs exist. 
 
 ## M6 · Knowledge and sources (p. 7)
 
-**Backend readiness** — `/rag/index` and `/rag/ask` already support incremental workspace indexing, boundary checks, source references, contradiction warnings and an explicit no-evidence response. The M6 integration test covers these paths. Start the M6 frontend against these APIs. Backend follow-up is needed for visible per-file progress, failure repair and quality-set persistence/scoring, which the current endpoints do not expose.
+**Backend readiness**: persistent Chroma and local SentenceTransformers now support incremental repair, per-file outcomes/feed progress, job indexing, current-source permission checks, stable passage IDs/offsets and persistent quality-set evaluation. See [M6 setup and verification](m6-rag-setup.md). Screen requirements below remain frontend work.
 
 - [ ] **6.1 Index.** Extend rag/knowledge.py and /rag/index with job progress, changed files, failures and repair. Choose only allowed folders and recheck permissions before returning cached passages.
 - [ ] **6.2 Explain answers.** Wire /rag/ask. Return stable passage references and match offsets. Open and highlight the relevant text, compare contradictory sources side by side and show a clear no-evidence state.

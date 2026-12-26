@@ -342,9 +342,19 @@ class WorkspaceRootRequest(BaseModel):
 
 
 class RagIndexRequest(BaseModel):
+    repair: bool = False
     model_config = ConfigDict(json_schema_extra={"example": {"folder": "."}})
 
     folder: str = Field(default=".", min_length=1, max_length=500)
+
+
+class RagQualityCase(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    expected_sources: list[str] = Field(min_length=1, max_length=20)
+
+
+class RagQualitySet(BaseModel):
+    cases: list[RagQualityCase] = Field(min_length=1, max_length=100)
 
 
 class RagAskRequest(BaseModel):

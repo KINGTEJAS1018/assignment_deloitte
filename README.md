@@ -76,3 +76,6 @@ Expected: **`53 passed`** and **`0006 (head)`**.
 - **[docs/swagger-demo-guide.md](file:///D:/Projects/Assignment%20Deloitte/docs/swagger-demo-guide.md)** — Brief copy-paste Swagger UI showcase for all 9 API sections (`1. System` through `9. M6 & M7 Prototype`).
 - **[docs/design-notes.md](file:///D:/Projects/Assignment%20Deloitte/docs/design-notes.md)** — Concise M1–M5 design notes.
 - **[docs/gap-log.md](file:///D:/Projects/Assignment%20Deloitte/docs/gap-log.md)** — Ambiguities & documented assumptions (`GAP-01`–`GAP-19`).
+
+
+M6 now uses persistent local Chroma and SentenceTransformers embeddings. Setup, endpoints, scoring rules and manual acceptance checks: [M6 RAG guide](docs/m6-rag-setup.md). This supersedes the earlier SQLite-only vector prototype description; relational app data remains SQLite.
