@@ -9,7 +9,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Sequence
 
-from langchain_anthropic import ChatAnthropic
+from langchain_openai import ChatOpenAI
 from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
@@ -32,13 +32,13 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_CATALOG: tuple[dict[str, Any], ...] = (
     {
-        "id": "anthropic:claude-haiku-5-5",
-        "provider": "anthropic",
-        "model_name": "claude-haiku-5-5",
+        "id": "anthropic/claude-haiku-5-5",
+        "provider": "aicp",
+        "model_name": "anthropic/claude-haiku-5-5",
         "tier": 1,
         "input_cost_per_1k": 0.0008,
         "output_cost_per_1k": 0.004,
-        "api_key_env_var": "ANTHROPIC_API_KEY",
+        "api_key_env_var": "AICP_API_KEY",
         "is_enabled": True,
         "is_default": True,
     },
@@ -157,6 +157,21 @@ class ModelRegistryService:
         async with self._sessions() as sess:
             rows = (await sess.execute(select(LLMModelRow))).scalars().all()
             if rows:
+                if not any(r.id == DEFAULT_CATALOG[0]["id"] for r in rows):
+                    item = DEFAULT_CATALOG[0]
+                    old_default = next((r for r in rows if r.is_default), None)
+                    migrate_default = old_default is not None and old_default.id == "anthropic:claude-haiku-5-5"
+                    if migrate_default:
+                        old_default.is_default = False
+                        old_default.is_enabled = False
+                    sess.add(LLMModelRow(
+                        id=item["id"], provider=item["provider"], model_name=item["model_name"],
+                        tier=item["tier"], input_cost_per_1k=item["input_cost_per_1k"],
+                        output_cost_per_1k=item["output_cost_per_1k"],
+                        api_key_env_var=item["api_key_env_var"], is_enabled=True,
+                        is_default=migrate_default,
+                    ))
+                    await sess.commit()
                 return
             default_id = self._settings.current.llm_default_model
             for item in DEFAULT_CATALOG:
@@ -230,7 +245,7 @@ class ModelRegistryService:
         tier: int = 2,
         input_cost_per_1k: float = 0.0,
         output_cost_per_1k: float = 0.0,
-        api_key_env_var: str = "ANTHROPIC_API_KEY",
+        api_key_env_var: str = "AICP_API_KEY",
         is_enabled: bool = True,
     ) -> dict[str, Any]:
         await self.seed_defaults()
@@ -402,7 +417,7 @@ class LLMGateway:
 
     def _scrub_secrets(self, text: str) -> str:
         cleaned = redact_sensitive_data(text)
-        secret_vars = {"ANTHROPIC_API_KEY"}
+        secret_vars = {"AICP_API_KEY"}
         for name in list(os.environ):
             if name.endswith("_API_KEY") or name.endswith("_SECRET") or name in secret_vars:
                 val = os.environ.get(name, "").strip()
@@ -425,8 +440,13 @@ class LLMGateway:
             raise ConfigurationError(
                 f"Missing API key environment variable '{env_var}' for provider '{row.provider}'."
             )
-        if provider == "anthropic":
-            return ChatAnthropic(model=row.model_name, api_key=api_key, max_retries=0)
+        if provider == "aicp":
+            return ChatOpenAI(
+                model=row.model_name,
+                api_key=api_key,
+                base_url=os.environ.get("AICP_BASE_URL", "https://aicp.us.deloitte.com/v1"),
+                max_retries=0,
+            )
         raise ConfigurationError(
             f"Provider '{row.provider}' is not configured with a runtime adapter in this environment."
         )

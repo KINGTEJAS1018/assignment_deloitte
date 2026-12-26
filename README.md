@@ -38,10 +38,11 @@ Copy `.env.example` to `.env` and adjust as needed (`ASSISTANT_DATA_DIR=./data` 
 ```env
 ASSISTANT_DATA_DIR=./data
 ASSISTANT_API_TOKEN=change-me-local-dev-token
-ASSISTANT_LLM_DEFAULT_MODEL=anthropic:claude-haiku-5-5
+ASSISTANT_LLM_DEFAULT_MODEL=anthropic/claude-haiku-5-5
 ASSISTANT_LLM_FALLBACK_MODELS=mock:echo-mini
-# Optional for live Anthropic calls (leaves mock:echo-mini active when blank)
-ANTHROPIC_API_KEY=
+# Optional for live AICP calls (leaves mock:echo-mini active when blank)
+AICP_BASE_URL=https://aicp.us.deloitte.com/v1
+AICP_API_KEY=
 ```
 
 ---

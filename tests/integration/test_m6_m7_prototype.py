@@ -45,7 +45,7 @@ class ScriptedChatModel(BaseChatModel):
 
 
 def _build_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("AICP_API_KEY", raising=False)
     data_dir = tmp_path / "data"
     ws = data_dir / "workspace"
     ws.mkdir(parents=True, exist_ok=True)

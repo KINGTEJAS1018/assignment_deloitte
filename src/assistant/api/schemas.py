@@ -255,13 +255,13 @@ class LLMModelUpsert(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
-                "id": "anthropic:claude-haiku-5-5",
-                "provider": "anthropic",
-                "model_name": "claude-haiku-5-5",
+                "id": "anthropic/claude-haiku-5-5",
+                "provider": "aicp",
+                "model_name": "anthropic/claude-haiku-5-5",
                 "tier": 1,
                 "input_cost_per_1k": 0.0008,
                 "output_cost_per_1k": 0.004,
-                "api_key_env_var": "ANTHROPIC_API_KEY",
+                "api_key_env_var": "AICP_API_KEY",
                 "is_enabled": True,
             }
         }
@@ -273,7 +273,7 @@ class LLMModelUpsert(BaseModel):
     tier: int = Field(default=1, ge=1, le=5)
     input_cost_per_1k: float = Field(default=0.0, ge=0.0)
     output_cost_per_1k: float = Field(default=0.0, ge=0.0)
-    api_key_env_var: str = Field(default="ANTHROPIC_API_KEY", max_length=128)
+    api_key_env_var: str = Field(default="AICP_API_KEY", max_length=128)
     is_enabled: bool = True
 
 
@@ -298,7 +298,7 @@ class LLMModelUpdate(BaseModel):
 
 
 class LLMDefaultModelRequest(BaseModel):
-    model_config = ConfigDict(json_schema_extra={"example": {"model_id": "anthropic:claude-haiku-5-5"}})
+    model_config = ConfigDict(json_schema_extra={"example": {"model_id": "anthropic/claude-haiku-5-5"}})
 
     model_id: str = Field(min_length=1, max_length=128)
 

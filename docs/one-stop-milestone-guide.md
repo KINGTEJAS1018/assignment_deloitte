@@ -8,7 +8,7 @@
 ## 1. Whole-System Architecture & Non-Negotiable Ground Rules
 
 1. **Local-First Execution:** User files, SQLite database, JSON logs, run traces, knowledge chunks, and LangGraph checkpoints stay strictly under local paths (`ASSISTANT_DATA_DIR`, currently `./data`).
-2. **Only LLM Calls Leave the Machine:** Starting in M5, outbound network traffic goes strictly to the configured LLM provider (`anthropic` via `ANTHROPIC_API_KEY`, or offline `mock:echo-mini`).
+2. **Only LLM Calls Leave the Machine:** Starting in M5, outbound network traffic goes strictly to the configured AICP gateway (`aicp` via `AICP_API_KEY`, or offline `mock:echo-mini`).
 3. **SQLite-Only Persistence:** Zero external Postgres, Redis, Celery, or hosted vector databases. Everything runs inside SQLite (`assistant.db`) in WAL mode.
 4. **Single Local Bearer Token:** Local loopback HTTP API (`127.0.0.1:8000`) authenticated via `Authorization: Bearer <ASSISTANT_API_TOKEN>`.
 5. **Secrets Stay Out of Code, DB, Logs & APIs:** Keys load strictly from `.env` / environment variables and are scrubbed before logging, persistence, or HTTP error responses.
@@ -243,8 +243,8 @@ flowchart TD
 ```
 
 #### Functionalities, Business Logic & Data Flow
-1. **Model Catalog & Safe Default Switching (`ModelRegistryService`):** Seeds `anthropic:claude-haiku-5-5` (default, tier 1, `ANTHROPIC_API_KEY`) and `mock:echo-mini` (offline mock, tier 1). Switching default checks enablement + API key availability (`400 model_unavailable` if unusable) and warns when moving to a higher tier or `>= 2.0x` price (`GET /api/v1/llm/providers`, `POST/PUT /api/v1/llm/models`, `PUT /api/v1/llm/default-model`).
-2. **Single Gateway (`LLMGateway.invoke`):** Every LLM call goes through LangChain `BaseChatModel` (`ChatAnthropic` or `_LocalMockChatModel` / test mock). Classifies exceptions (`timeout`, `rate_limit`, `auth_error`, `server_error`, `invalid_output`), retries with configurable backoff, cascades through `llm_fallback_models`, computes exact USD token cost, and records every failed + succeeded attempt into `llm_usage_records` (`GET /api/v1/llm/usage`, `GET /api/v1/llm/usage/summary`).
+1. **Model Catalog & Safe Default Switching (`ModelRegistryService`):** Seeds `anthropic/claude-haiku-5-5` (default, tier 1, `AICP_API_KEY`) and `mock:echo-mini` (offline mock, tier 1). Switching default checks enablement + API key availability (`400 model_unavailable` if unusable) and warns when moving to a higher tier or `>= 2.0x` price (`GET /api/v1/llm/providers`, `POST/PUT /api/v1/llm/models`, `PUT /api/v1/llm/default-model`).
+2. **Single Gateway (`LLMGateway.invoke`):** Every LLM call goes through LangChain `BaseChatModel` (`ChatOpenAI` or `_LocalMockChatModel` / test mock). Classifies exceptions (`timeout`, `rate_limit`, `auth_error`, `server_error`, `invalid_output`), retries with configurable backoff, cascades through `llm_fallback_models`, computes exact USD token cost, and records every failed + succeeded attempt into `llm_usage_records` (`GET /api/v1/llm/usage`, `GET /api/v1/llm/usage/summary`).
 3. **4 LangGraph Assistants (`AssistantOrchestrator`):**
    - `general`: Stateful multi-turn chat backed by `conversations`/`messages`.
    - `personalised`: Extracts preference statements into `memory_facts` and injects saved preferences into system prompts.
@@ -253,7 +253,7 @@ flowchart TD
 
 #### Architectural Decisions (Why / How / When)
 - **Why** force every call through one `LLMGateway`? Centralizes API key protection, retry/fallback settings, USD cost accounting, and usage logging so RAG (M6) and Workflows (M7) inherit all protections for free.
-- **How** are API keys kept secret? Only the *name* of the env var (`ANTHROPIC_API_KEY`) is saved in `llm_models`; values are read dynamically at runtime and scrubbed via `_scrub_secrets()` before any DB log or `ExhaustedFallbacksError`.
+- **How** are API keys kept secret? Only the *name* of the env var (`AICP_API_KEY`) is saved in `llm_models`; values are read dynamically at runtime and scrubbed via `_scrub_secrets()` before any DB log or `ExhaustedFallbacksError`.
 - **When** does fallback fire? Whenever an exception's classified category belongs to `settings.llm_fallback_on` after `llm_retry_count` retries are spent.
 
 ---
@@ -352,7 +352,7 @@ flowchart TD
 
 ## 6. Quick Live Evaluation Runbook & Common Pitfalls
 
-1. **Setup `.env` cleanly:** Ensure `ASSISTANT_DATA_DIR=./data` (so `data/workspace`—where [example.txt](file:///D:/Projects/Assignment%20Deloitte/data/workspace/example.txt) lives—is allowed) and `ASSISTANT_LLM_FALLBACK_MODELS=mock:echo-mini` (works offline even if `ANTHROPIC_API_KEY` is blank).
+1. **Setup `.env` cleanly:** Ensure `ASSISTANT_DATA_DIR=./data` (so `data/workspace`—where [example.txt](file:///D:/Projects/Assignment%20Deloitte/data/workspace/example.txt) lives—is allowed) and `ASSISTANT_LLM_FALLBACK_MODELS=mock:echo-mini` (works offline even if `AICP_API_KEY` is blank).
 2. **Verify offline tests first:** `.\.venv\Scripts\python.exe -m pytest -v` (`53 passed`) and `.\.venv\Scripts\python.exe -m alembic current` (`0006 (head)`).
 3. **JSON Paths in Swagger UI:** Always use `"."` or forward slashes (`"D:/Projects/Assignment Deloitte/data/workspace"`)—single `\` causes JSON `422 Invalid \escape`.
 4. **Demo sequence:** Follow [swagger-demo-guide.md](file:///D:/Projects/Assignment%20Deloitte/docs/swagger-demo-guide.md) from section `1` through `9` (`POST /rag/index` → `POST /rag/ask` → `POST /workflows/meeting-analyze` → `GET /workflows/runs/{thread_id}` → `POST /memory-facts` → `GET /memory-facts/{id}/why` → `DELETE /memory-facts/{id}`).

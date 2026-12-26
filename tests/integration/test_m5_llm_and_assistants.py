@@ -70,7 +70,7 @@ class StreamingChatModel(ScriptedChatModel):
 
 
 def _build_m5_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("AICP_API_KEY", raising=False)
 
     data_dir = tmp_path / "data"
     ws = data_dir / "workspace"
@@ -134,11 +134,11 @@ def test_default_model_validation_warnings_and_no_secret_leak(
     client: TestClient = env["client"]
     h = env["headers"]
     try:
-        # Missing ANTHROPIC_API_KEY blocks switching default to anthropic:claude-haiku-5-5
+        # Missing AICP_API_KEY blocks switching default to anthropic/claude-haiku-5-5
         blocked = client.put(
             "/api/v1/llm/default-model",
             headers=h,
-            json={"model_id": "anthropic:claude-haiku-5-5"},
+            json={"model_id": "anthropic/claude-haiku-5-5"},
         )
         assert blocked.status_code == 400
         assert blocked.json()["code"] == "model_unavailable"
@@ -157,13 +157,13 @@ def test_default_model_validation_warnings_and_no_secret_leak(
         blocked2 = client.put("/api/v1/llm/default-model", headers=h, json={"model_id": "mock:disabled"})
         assert blocked2.status_code == 400
 
-        # Setting ANTHROPIC_API_KEY unlocks haiku-5-5; upgrading to stronger/costlier model emits warnings
+        # Setting AICP_API_KEY unlocks haiku-5-5; upgrading to stronger/costlier model emits warnings
         secret = "sk-ant-test-super-secret-value-12345"
-        monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
+        monkeypatch.setenv("AICP_API_KEY", secret)
         haiku_switch = client.put(
             "/api/v1/llm/default-model",
             headers=h,
-            json={"model_id": "anthropic:claude-haiku-5-5"},
+            json={"model_id": "anthropic/claude-haiku-5-5"},
         )
         assert haiku_switch.status_code == 200
 
@@ -204,7 +204,7 @@ def test_retries_cross_provider_fallback_cost_and_exhausted_error(
     h = env["headers"]
     registry: ModelRegistryService = env["registry"]
     secret = "sk-ant-test-super-secret-value-98765"
-    monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
+    monkeypatch.setenv("AICP_API_KEY", secret)
 
     try:
         failing_haiku = ScriptedChatModel(
@@ -220,7 +220,7 @@ def test_retries_cross_provider_fallback_cost_and_exhausted_error(
                 )
             ],
         )
-        registry.register_mock_model("anthropic:claude-haiku-5-5", failing_haiku)
+        registry.register_mock_model("anthropic/claude-haiku-5-5", failing_haiku)
         registry.register_mock_model("mock:echo-mini", good_fallback)
 
         patch = client.patch(
@@ -492,7 +492,7 @@ def test_four_assistants_diego_scenario_and_restart_persistence(
 def test_anthropic_provider_wiring_and_no_secret_leak(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from langchain_anthropic import ChatAnthropic
+    from langchain_openai import ChatOpenAI
 
     env = _build_m5_env(tmp_path, monkeypatch)
     client: TestClient = env["client"]
@@ -501,38 +501,39 @@ def test_anthropic_provider_wiring_and_no_secret_leak(
     registry: ModelRegistryService = env["registry"]
 
     try:
-        # Without ANTHROPIC_API_KEY, switching default to Anthropic blocks cleanly
+        # Without AICP_API_KEY, switching default to Anthropic blocks cleanly
         blocked = client.put(
             "/api/v1/llm/default-model",
             headers=h,
-            json={"model_id": "anthropic:claude-haiku-5-5"},
+            json={"model_id": "anthropic/claude-haiku-5-5"},
         )
         assert blocked.status_code == 400
         assert blocked.json()["code"] == "model_unavailable"
 
-        # With ANTHROPIC_API_KEY, default switch works and builds ChatAnthropic without leaks
+        # With AICP_API_KEY, default switch works and builds ChatOpenAI without leaks
         ant_secret = "sk-ant-api03-offline-test-secret-99999"
-        monkeypatch.setenv("ANTHROPIC_API_KEY", ant_secret)
+        monkeypatch.setenv("AICP_API_KEY", ant_secret)
         switched = client.put(
             "/api/v1/llm/default-model",
             headers=h,
-            json={"model_id": "anthropic:claude-haiku-5-5"},
+            json={"model_id": "anthropic/claude-haiku-5-5"},
         )
         assert switched.status_code == 200
-        row = asyncio.run(registry.get_model_row("anthropic:claude-haiku-5-5"))
+        row = asyncio.run(registry.get_model_row("anthropic/claude-haiku-5-5"))
         chat_model = gateway._build_chat_model(row)
-        assert isinstance(chat_model, ChatAnthropic)
-        assert chat_model.model == "claude-haiku-5-5"
+        assert isinstance(chat_model, ChatOpenAI)
+        assert chat_model.model_name == "anthropic/claude-haiku-5-5"
+        assert str(chat_model.openai_api_base).rstrip("/") == "https://aicp.us.deloitte.com/v1"
         assert ant_secret not in client.get("/api/v1/llm/models", headers=h).text
         assert gateway._scrub_secrets(f"Anthropic error with {ant_secret}") == "Anthropic error with [REDACTED]"
 
         # Verify GET /api/v1/llm/providers + PUT /api/v1/llm/models/{model_id} + explicit model_id check in chat
         providers = client.get("/api/v1/llm/providers", headers=h)
         assert providers.status_code == 200
-        ant_p = next(p for p in providers.json() if p["provider"] == "anthropic")
+        ant_p = next(p for p in providers.json() if p["provider"] == "aicp")
         assert ant_p["available"] is True
         assert ant_p["has_api_key"] is True
-        assert ant_p["models"][0]["id"] == "anthropic:claude-haiku-5-5"
+        assert ant_p["models"][0]["id"] == "anthropic/claude-haiku-5-5"
 
         # Add a stronger/expensive mock model via POST, then update price via PUT and disable/enable it
         client.post(

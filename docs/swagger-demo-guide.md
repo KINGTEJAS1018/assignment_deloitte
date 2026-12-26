@@ -14,7 +14,7 @@ A brief, copy-pasteable walkthrough to demonstrate **every Swagger UI group (`1`
 3. Click **Authorize** (top right) and paste your `ASSISTANT_API_TOKEN` from `.env`.
 4. *(Good to know)*:
    - Use `"."` or forward slashes (`"D:/..."`) for Windows paths in JSON—single `\` fails JSON validation (`422`).
-   - All LLM endpoints use `anthropic:claude-haiku-5-5` when `ANTHROPIC_API_KEY` is set, and fall back to `mock:echo-mini` when blank.
+   - All LLM endpoints use `anthropic/claude-haiku-5-5` when `AICP_API_KEY` is set, and fall back to `mock:echo-mini` when blank.
 
 ---
 
@@ -127,7 +127,7 @@ A brief, copy-pasteable walkthrough to demonstrate **every Swagger UI group (`1`
 
 ## 7. M5 LLM Gateway (`7. M5 LLM Gateway`)
 
-1. **`GET /api/v1/llm/providers`** & **`GET /api/v1/llm/models`** → Lists `anthropic:claude-haiku-5-5` + `mock:echo-mini`, key availability, and prices.
+1. **`GET /api/v1/llm/providers`** & **`GET /api/v1/llm/models`** → Lists `anthropic/claude-haiku-5-5` + `mock:echo-mini`, key availability, and prices.
 2. **`POST /api/v1/llm/models`** & **`PUT /api/v1/llm/models/{model_id}`** → Add/update pricing or `is_enabled`.
 3. **`PUT /api/v1/llm/default-model`** → Switch default (returns `400` if key missing/disabled; warns if higher tier/`>= 2x` price).
 4. **`PATCH /api/v1/llm/settings`** → Adjust `llm_retry_count` & `llm_fallback_models`.
