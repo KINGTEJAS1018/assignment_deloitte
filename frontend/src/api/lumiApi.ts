@@ -1,5 +1,6 @@
 import { createApi, type BaseQueryFn } from '@reduxjs/toolkit/query/react';
 import type {
+  CalendarOccurrence,
   FriendlyApiError,
   HealthResponse,
   HistoryEntry,
@@ -7,10 +8,13 @@ import type {
   MergeResponse,
   NoteRecord,
   PagedResponse,
+  ParsedDateResponse,
+  RecurrenceRule,
   SystemInfoResponse,
   SystemSettingsResponse,
   TaskRecord,
   UsageSummaryResponse,
+  WorkspaceFileEntry,
 } from './types';
 import { assertSameBackendOrigin } from './urlGuard';
 import { setConnectionStatus } from '../store/connectionSlice';
@@ -179,7 +183,7 @@ const lumiBaseQuery: BaseQueryFn<LumiQueryArgs, unknown, FriendlyApiError> = asy
 export const lumiApi = createApi({
   reducerPath: 'lumiApi',
   baseQuery: lumiBaseQuery,
-  tagTypes: ['Settings', 'SystemInfo', 'Usage', 'Tasks', 'Notes', 'NoteHistory'],
+  tagTypes: ['Settings', 'SystemInfo', 'Usage', 'Tasks', 'Notes', 'NoteHistory', 'Events', 'Workspaces', 'Files'],
   endpoints: (builder) => ({
     getHealth: builder.query<HealthResponse, void>({
       query: () => ({ url: '/api/v1/health', skipAuth: true }),
@@ -334,6 +338,103 @@ export const lumiApi = createApi({
       }),
       invalidatesTags: ['Notes', 'NoteHistory'],
     }),
+
+    // M3: Calendar & Events
+    listEvents: builder.query<CalendarOccurrence[], { start?: string; end?: string }>({
+      query: ({ start, end }) => {
+        const sp = new URLSearchParams();
+        if (start) sp.set('start', start);
+        if (end) sp.set('end', end);
+        const qs = sp.toString();
+        return { url: `/api/v1/events${qs ? `?${qs}` : ''}` };
+      },
+      providesTags: ['Events'],
+    }),
+    createEvent: builder.mutation<
+      { event: Record<string, unknown>; clash_hints: string[] },
+      {
+        title: string;
+        description?: string;
+        timezone: string;
+        start_at: string;
+        end_at: string;
+        recurrence?: RecurrenceRule | null;
+        idempotencyKey?: string;
+      }
+    >({
+      query: ({ idempotencyKey, ...body }) => ({
+        url: '/api/v1/events',
+        method: 'POST',
+        body,
+        headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+      }),
+      invalidatesTags: ['Events'],
+    }),
+    updateEvent: builder.mutation<
+      { record: Record<string, unknown>; clash_hints: string[] },
+      {
+        id: string;
+        expected_version: number;
+        title?: string;
+        description?: string;
+        timezone?: string;
+        start_at?: string;
+        end_at?: string;
+        recurrence?: RecurrenceRule | null;
+        exdates?: string[];
+        edit_scope?: 'single' | 'this_and_following' | 'all';
+        occurrence_key?: string;
+      }
+    >({
+      query: ({ id, ...body }) => ({
+        url: `/api/v1/events/${id}`,
+        method: 'PATCH',
+        body,
+      }),
+      invalidatesTags: ['Events'],
+    }),
+    parseDatePhrase: builder.mutation<ParsedDateResponse, { text: string; timezone: string }>({
+      query: (body) => ({
+        url: '/api/v1/calendar/parse-date',
+        method: 'POST',
+        body,
+      }),
+    }),
+
+    // M3: Allowed Folders & Files
+    listWorkspaces: builder.query<{ items: string[] }, void>({
+      query: () => ({ url: '/api/v1/workspaces' }),
+      providesTags: ['Workspaces'],
+    }),
+    addWorkspace: builder.mutation<{ items: string[] }, string>({
+      query: (path) => ({ url: '/api/v1/workspaces', method: 'POST', body: { path } }),
+      invalidatesTags: ['Workspaces', 'Files'],
+    }),
+    removeWorkspace: builder.mutation<{ items: string[] }, string>({
+      query: (path) => ({
+        url: `/api/v1/workspaces?path=${encodeURIComponent(path)}`,
+        method: 'DELETE',
+      }),
+      invalidatesTags: ['Workspaces', 'Files'],
+    }),
+    listFiles: builder.query<WorkspaceFileEntry[], string>({
+      query: (path) => ({ url: `/api/v1/files?path=${encodeURIComponent(path || '.')}` }),
+      providesTags: ['Files'],
+    }),
+    readFileContent: builder.query<{ path: string; content: string }, string>({
+      query: (path) => ({ url: `/api/v1/files/content?path=${encodeURIComponent(path)}` }),
+    }),
+    writeFileContent: builder.mutation<{ path: string; bytes_written: number }, { path: string; content: string }>({
+      query: (body) => ({ url: '/api/v1/files', method: 'POST', body }),
+      invalidatesTags: ['Files'],
+    }),
+    deleteFileEntry: builder.mutation<{ deleted: string }, string>({
+      query: (path) => ({
+        url: `/api/v1/files?path=${encodeURIComponent(path)}`,
+        method: 'DELETE',
+      }),
+      invalidatesTags: ['Files'],
+    }),
   }),
 });
 
@@ -356,4 +457,15 @@ export const {
   useRestoreNoteMutation,
   useGetNoteHistoryQuery,
   useRestoreNoteVersionMutation,
+  useListEventsQuery,
+  useCreateEventMutation,
+  useUpdateEventMutation,
+  useParseDatePhraseMutation,
+  useListWorkspacesQuery,
+  useAddWorkspaceMutation,
+  useRemoveWorkspaceMutation,
+  useListFilesQuery,
+  useLazyReadFileContentQuery,
+  useWriteFileContentMutation,
+  useDeleteFileEntryMutation,
 } = lumiApi;

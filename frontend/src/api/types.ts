@@ -113,3 +113,42 @@ export interface ListQueryParams {
   include_deleted?: boolean;
 }
 
+// ------------------------------------------------------------------
+// M3: Calendar & Allowed-Workspace Files
+// ------------------------------------------------------------------
+export interface RecurrenceRule {
+  freq: 'daily' | 'weekly' | 'monthly';
+  interval: number;
+  until?: string | null;
+  count?: number | null;
+}
+
+export interface CalendarOccurrence {
+  event_id: string;
+  occurrence_key: string;
+  title: string;
+  description: string;
+  timezone: string;
+  start_at: string;
+  end_at: string;
+  version: number;
+  is_recurring: boolean;
+  is_override?: boolean;
+  recurrence?: RecurrenceRule | null;
+  exdates?: string[];
+}
+
+export interface ParsedDateResponse {
+  input: string;
+  parsed_at: string;
+  timezone: string;
+  interpretation: string;
+}
+
+export interface WorkspaceFileEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size_bytes: number;
+}
+

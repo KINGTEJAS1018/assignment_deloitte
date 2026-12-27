@@ -8,3 +8,5 @@ export { WindowedList } from './WindowedList';
 export { ConflictModal, type ConflictModalProps } from './ConflictModal';
 export { TaskEditorDrawer, type TaskDraftValues } from './TaskEditorDrawer';
 export { NoteHistoryCompare } from './NoteHistoryCompare';
+export { EventEditorModal, type EventDraftPayload } from './EventEditorModal';
+export { CalendarViews } from './CalendarViews';

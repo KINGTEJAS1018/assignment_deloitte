@@ -1,7 +1,9 @@
 import { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppShellTemplate } from './components/templates/AppShellTemplate';
+import { CalendarPage } from './pages/CalendarPage';
 import { ConnectPage } from './pages/ConnectPage';
+import { FilesPage } from './pages/FilesPage';
 import { NotesPage } from './pages/NotesPage';
 import { PlaceholderPage } from './pages/PlaceholderPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -37,8 +39,8 @@ function ProtectedShell() {
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="/tasks" element={<TasksPage />} />
         <Route path="/notes" element={<NotesPage />} />
-        <Route path="/calendar" element={<PlaceholderPage title="Calendar" milestone="M3" />} />
-        <Route path="/files" element={<PlaceholderPage title="Files & Allowed Folders" milestone="M3" />} />
+        <Route path="/calendar" element={<CalendarPage />} />
+        <Route path="/files" element={<FilesPage />} />
         <Route path="/chat" element={<PlaceholderPage title="Chat" milestone="M4 / M5" />} />
         <Route path="/jobs" element={<PlaceholderPage title="Jobs, Schedules & Uploads" milestone="M4" />} />
         <Route path="/models" element={<PlaceholderPage title="Models & Cost" milestone="M5" />} />
