@@ -20,6 +20,7 @@ class TaskService:
         self,
         *,
         title: str,
+        task_id: str | None = None,
         description: str = "",
         status: str = "open",
         priority: int = 3,
@@ -27,6 +28,7 @@ class TaskService:
         changed_by: str = "service",
     ) -> dict[str, Any]:
         task = await self._repo.create_task(
+            task_id=task_id,
             title=title,
             description=description,
             status=status,
@@ -38,8 +40,8 @@ class TaskService:
             await self._hooks.emit("task.created", {"id": task["id"], "title": task["title"]})
         return task
 
-    async def get(self, task_id: str) -> dict[str, Any]:
-        return await self._repo.get_task(task_id)
+    async def get(self, task_id: str, *, include_deleted: bool = False) -> dict[str, Any]:
+        return await self._repo.get_task(task_id, include_deleted=include_deleted)
 
     async def list(self, *, status: str | None = None, **query: Any) -> Any:
         return await self._repo.list_tasks(status=status, **query)

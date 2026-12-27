@@ -1070,21 +1070,11 @@ class AssistantRepository:
         source: str = "manual",
         confidence: float = 1.0,
     ) -> dict[str, Any]:
-        now = utc_now()
-        row = MemoryFactRow(
-            id=fact_id or _new_id(),
-            version=1,
-            subject=subject,
-            fact_text=fact_text,
-            source=source,
-            confidence=confidence,
-            created_at=now,
-            updated_at=now,
-        )
-        async with self._sessions() as sess:
-            sess.add(row)
-            await sess.commit()
-            return {"id": row.id, "subject": subject, "fact_text": fact_text, "source": source}
+        # Keep the repository entry point compatible while enforcing the shared write rules.
+        from assistant.services.memory import MemoryControlService
+        result = await MemoryControlService(self._sessions).remember(
+            fact_id=fact_id, subject=subject, fact_text=fact_text, source=source, confidence=confidence)
+        return result["fact"]
 
     async def list_memory_facts(self, *, subject: str | None = None) -> list[dict[str, Any]]:
         async with self._sessions() as sess:

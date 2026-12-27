@@ -386,9 +386,21 @@ class MeetingAnalyzeRequest(BaseModel):
         }
     )
 
-    transcript: str = Field(min_length=1, max_length=20000)
+    transcript: str | None = Field(default=None, min_length=1, max_length=20000)
+    transcript_path: str | None = Field(default=None, min_length=1, max_length=1000)
     thread_id: str | None = None
     model_id: str | None = None
+
+
+class DraftCreateRequest(BaseModel):
+    brief: str = Field(min_length=1, max_length=10000)
+    model_id: str | None = None
+
+
+class MeetingReplayRequest(BaseModel):
+    transcript: str | None = Field(default=None, min_length=1, max_length=20000)
+    model_id: str | None = None
+    checkpoint_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class MemoryFactCreate(BaseModel):
@@ -407,3 +419,10 @@ class MemoryFactCreate(BaseModel):
     fact_text: str = Field(min_length=1, max_length=2000)
     source: str = Field(default="user", min_length=1, max_length=128)
     confidence: float = Field(default=0.9, ge=0.0, le=1.0)
+
+
+class MemoryFactUpdate(BaseModel):
+    expected_version: int = Field(ge=1)
+    subject: str | None = Field(default=None, min_length=1, max_length=250)
+    fact_text: str | None = Field(default=None, min_length=1, max_length=2000)
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)

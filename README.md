@@ -80,3 +80,5 @@ Expected: **`53 passed`** and **`0006 (head)`**.
 
 
 M6 now uses persistent local Chroma and SentenceTransformers embeddings. Setup, endpoints, scoring rules and manual acceptance checks: [M6 RAG guide](docs/m6-rag-setup.md). This supersedes the earlier SQLite-only vector prototype description; relational app data remains SQLite.
+
+M7 backend implementation and verification: [M7 guide](docs/m7-backend-guide.md). New migrations: 0007 and 0008.

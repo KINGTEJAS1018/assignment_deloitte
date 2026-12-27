@@ -292,6 +292,23 @@ class LLMUsageRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
+class DraftArtifactRow(Base):
+    __tablename__ = "draft_artifacts"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    payload: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class M7RecordRow(Base):
+    __tablename__ = "m7_records"
+    __table_args__ = (Index("ix_m7_records_owner", "kind", "owner_id"),)
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    owner_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    payload: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
 class KnowledgeChunkRow(Base):
     __tablename__ = "knowledge_chunks"
     __table_args__ = (Index("ix_knowledge_chunks_path", "file_path"),)

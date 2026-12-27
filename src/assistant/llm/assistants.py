@@ -22,6 +22,7 @@ from assistant.errors import AssistantError
 from assistant.llm.gateway import LLMGateway
 from assistant.services.calendar import CalendarService
 from assistant.services.records import NoteService, TaskService
+from assistant.services.memory import MemoryControlService
 
 VALID_ASSISTANTS = ("general", "personalised", "calendar", "task")
 
@@ -83,12 +84,14 @@ class AssistantOrchestrator:
         calendar_service: CalendarService,
         task_service: TaskService,
         note_service: NoteService,
+        memory_service: MemoryControlService | None = None,
     ) -> None:
         self._gateway = gateway
         self._repo = repo
         self._calendar = calendar_service
         self._tasks = task_service
         self._notes = note_service
+        self._memory = memory_service or MemoryControlService(repo._sessions)
 
     def _build_tools(
         self, assistant_name: str, memory_facts: list[dict[str, Any]]
@@ -337,7 +340,7 @@ class AssistantOrchestrator:
 
             if name == "personalised":
                 for subj, fact in _extract_preference_facts(state["user_message"]):
-                    await self._repo.create_memory_fact(
+                    await self._memory.remember(
                         subject=subj, fact_text=fact, source="assistant:personalised"
                     )
 

@@ -16,13 +16,14 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, Query, Request, WebSocket, WebSocketDisconnect, status
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from assistant.api.schemas import (
     AssistantChatRequest,
     EventCreate,
     EventUpdate,
+    DraftCreateRequest,
     FileWrite,
     JobCreate,
     LLMDefaultModelRequest,
@@ -30,7 +31,9 @@ from assistant.api.schemas import (
     LLMModelUpsert,
     LLMSettingsPatch,
     MeetingAnalyzeRequest,
+    MeetingReplayRequest,
     MemoryFactCreate,
+    MemoryFactUpdate,
     NoteCreate,
     NoteUpdate,
     RagAskRequest,
@@ -68,6 +71,8 @@ from assistant.services import (
     WorkspaceBoundary,
 )
 from assistant.workflows import MeetingAnalyzerService, MemoryControlService
+from assistant.workflows.drafts import DraftService
+from assistant.workflows.runs import MeetingRunService
 
 _REQUEST_ID: ContextVar[str] = ContextVar("assistant_request_id", default="")
 _BEARER = HTTPBearer(auto_error=False)
@@ -155,8 +160,9 @@ def create_app(
     gateway_svc = llm_gateway or LLMGateway(
         repo._sessions, settings_manager, registry_svc, run_tracker=run_tracker
     )
+    memory_svc = memory_control or MemoryControlService(repo._sessions)
     assistant_svc = orchestrator or AssistantOrchestrator(
-        gateway_svc, repo, cal_svc, task_svc, note_svc
+        gateway_svc, repo, cal_svc, task_svc, note_svc, memory_service=memory_svc
     )
     resolved_db = Path(db_path) if db_path is not None else (settings_manager.current.data_dir / "assistant.db")
     rag_svc = knowledge_service or KnowledgeService(
@@ -169,7 +175,8 @@ def create_app(
     meeting_svc = meeting_analyzer or MeetingAnalyzerService(
         resolved_db, gateway_svc, task_svc, feed=progress_feed
     )
-    memory_svc = memory_control or MemoryControlService(repo._sessions)
+    meeting_runs = MeetingRunService(repo._sessions, meeting_svc)
+    draft_svc = DraftService(gateway_svc, repo._sessions)
     assistant_streams: dict[str, dict[str, Any]] = {}
 
     def _stream_event(stream_id: str, cursor: int, event: str, data: dict[str, Any]) -> str:
@@ -957,9 +964,68 @@ def create_app(
 
     @app.post("/api/v1/workflows/meeting-analyze", tags=["9. M6 & M7 Prototype"], summary="Run durable LangGraph meeting notes analyzer", dependencies=[Depends(_require_auth)])
     async def analyze_meeting(body: MeetingAnalyzeRequest) -> dict[str, Any]:
-        return await meeting_svc.analyze(
-            transcript=body.transcript, thread_id=body.thread_id, model_id=body.model_id
+        if (body.transcript is None) == (body.transcript_path is None):
+            raise ValueError("Provide exactly one of transcript or transcript_path.")
+        transcript = body.transcript if body.transcript is not None else file_svc.read_text(body.transcript_path)["content"]
+        if not transcript.strip() or len(transcript) > 20000:
+            raise ValueError("Transcript must contain 1 to 20000 characters.")
+        return await meeting_runs.start(
+            transcript=transcript, thread_id=body.thread_id, model_id=body.model_id
         )
+
+    @app.get("/api/v1/meetings", dependencies=[Depends(_require_auth)])
+    async def list_meetings(limit: int = Query(default=50, ge=1, le=200),
+                            offset: int = Query(default=0, ge=0)) -> list[dict[str, Any]]:
+        return await meeting_runs.list(limit, offset)
+
+    @app.get("/api/v1/meetings/trends", dependencies=[Depends(_require_auth)])
+    async def meeting_trends() -> dict[str, Any]:
+        return await meeting_runs.trends()
+
+    @app.get("/api/v1/meetings/{run_id}", dependencies=[Depends(_require_auth)])
+    async def get_meeting(run_id: str) -> dict[str, Any]:
+        return await meeting_runs.get(run_id)
+
+    @app.post("/api/v1/workflows/runs/{run_id}/resume", dependencies=[Depends(_require_auth)])
+    async def resume_meeting(run_id: str) -> dict[str, Any]:
+        return await meeting_runs.resume(run_id)
+
+    @app.post("/api/v1/workflows/runs/{run_id}/replay", dependencies=[Depends(_require_auth)])
+    async def replay_meeting(run_id: str, body: MeetingReplayRequest) -> dict[str, Any]:
+        return await meeting_runs.replay(run_id, **body.model_dump(exclude_none=True))
+
+    @app.post("/api/v1/workflows/runs/{run_id}/branch", dependencies=[Depends(_require_auth)])
+    async def branch_meeting(run_id: str, body: MeetingReplayRequest) -> dict[str, Any]:
+        if body.checkpoint_id is None:
+            raise ValueError("A branch requires a source checkpoint_id.")
+        return await meeting_runs.replay(run_id, **body.model_dump(exclude_none=True))
+
+    @app.get("/api/v1/workflows/compare", dependencies=[Depends(_require_auth)])
+    async def compare_meetings(left: str, right: str) -> dict[str, Any]:
+        return await meeting_runs.compare(left, right)
+
+    @app.post("/api/v1/drafts/{kind}", dependencies=[Depends(_require_auth)])
+    async def create_draft(kind: str, body: DraftCreateRequest) -> dict[str, Any]:
+        if kind not in {"email", "presentation"}:
+            raise AssistantError("Draft type must be email or presentation.", code="invalid_draft_type", status_code=422)
+        return await draft_svc.create(kind, body.brief, body.model_id)
+
+    @app.get("/api/v1/drafts", dependencies=[Depends(_require_auth)])
+    async def list_drafts(limit: int = Query(default=50, ge=1, le=200)) -> list[dict[str, Any]]:
+        return await draft_svc.list(limit)
+
+    @app.get("/api/v1/drafts/{draft_id}", dependencies=[Depends(_require_auth)])
+    async def get_draft(draft_id: str) -> dict[str, Any]:
+        return await draft_svc.get(draft_id)
+
+    @app.get("/api/v1/drafts/{draft_id}/download", dependencies=[Depends(_require_auth)])
+    async def download_draft(draft_id: str) -> Response:
+        draft = await draft_svc.get(draft_id)
+        return Response(draft["html"], media_type="text/html", headers={
+            "Content-Disposition": f'attachment; filename="{draft["id"]}.html"',
+            "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+            "X-Content-Type-Options": "nosniff",
+        })
 
     @app.get("/api/v1/workflows/runs/{thread_id}", tags=["9. M6 & M7 Prototype"], summary="Inspect persisted LangGraph workflow checkpoints", dependencies=[Depends(_require_auth)])
     async def inspect_workflow_run(thread_id: str) -> dict[str, Any]:
@@ -974,9 +1040,22 @@ def create_app(
             confidence=body.confidence,
         )
 
+    @app.get("/api/v1/memory-facts/search", dependencies=[Depends(_require_auth)])
+    async def search_memory_facts(q: str = Query(default="", max_length=250),
+                                  limit: int = Query(default=50, ge=1, le=200)) -> list[dict[str, Any]]:
+        return await memory_svc.search(q, limit=limit)
+
+    @app.patch("/api/v1/memory-facts/{fact_id}", dependencies=[Depends(_require_auth)])
+    async def edit_memory_fact(fact_id: str, body: MemoryFactUpdate) -> dict[str, Any]:
+        return await memory_svc.edit(fact_id, **body.model_dump(exclude_none=True))
+
     @app.get("/api/v1/memory-facts/{fact_id}/why", tags=["9. M6 & M7 Prototype"], summary="Explain provenance & confidence of a memory fact", dependencies=[Depends(_require_auth)])
     async def explain_memory_fact(fact_id: str) -> dict[str, Any]:
         return await memory_svc.explain(fact_id)
+
+    @app.get("/api/v1/memory-facts/{fact_id}/history", dependencies=[Depends(_require_auth)])
+    async def memory_history(fact_id: str) -> dict[str, Any]:
+        return await memory_svc.history(fact_id)
 
     @app.delete("/api/v1/memory-facts/{fact_id}", tags=["9. M6 & M7 Prototype"], summary="Forget a saved memory fact", dependencies=[Depends(_require_auth)])
     async def forget_memory_fact(fact_id: str) -> dict[str, Any]:

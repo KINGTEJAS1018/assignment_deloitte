@@ -26,14 +26,15 @@ from langgraph.checkpoint.base import (
     get_checkpoint_metadata,
 )
 from langgraph.graph import END, START, StateGraph
-from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from assistant.db.models import MemoryFactRow, utc_now
+from assistant.db.models import utc_now
 from assistant.errors import NotFoundError
 from assistant.jobs.feed import LiveProgressFeed
 from assistant.llm.gateway import LLMGateway
 from assistant.services.records import TaskService
+from assistant.services.memory import MemoryControlService  # Compatibility export.
 
 
 def _pack_typed(tag: str, raw: bytes) -> bytes:
@@ -310,6 +311,7 @@ class SQLiteCheckpointSaver(BaseCheckpointSaver[str]):
 
 
 class _MeetingState(TypedDict):
+    meeting_id: str
     thread_id: str
     transcript: str
     model_id: str | None
@@ -319,6 +321,7 @@ class _MeetingState(TypedDict):
     critique_notes: str
     needs_revision: bool
     revisions: int
+    linked_tasks: list[dict[str, Any]]
     created_tasks: list[dict[str, Any]]
     skipped_duplicates: list[str]
     model_used: str
@@ -462,27 +465,37 @@ class MeetingAnalyzerService:
             return "extract" if state["needs_revision"] else "create_tasks"
 
         async def create_tasks_node(state: _MeetingState) -> dict[str, Any]:
-            existing = await self._tasks.list()
-            existing_titles = {t["title"].strip().lower() for t in existing}
+            meeting_id = state.get("meeting_id") or state["thread_id"]
             created: list[dict[str, Any]] = []
+            linked: list[dict[str, Any]] = []
             skipped: list[str] = []
-
+            occurrences: dict[tuple[str, str], int] = {}
             for item in state["action_items"]:
                 title = item["title"].strip()
                 if not title:
                     continue
-                if title.lower() in existing_titles:
+                owner = item.get("owner", "Unassigned")
+                key = (" ".join(title.split()).casefold(), " ".join(owner.split()).casefold())
+                ordinal = occurrences.get(key, 0)
+                occurrences[key] = ordinal + 1
+                # Identity is independent of the mutable task title and survives process loss.
+                identity = json.dumps(["meeting-action-v1", meeting_id, *key, ordinal])
+                task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, identity))
+                try:
+                    task = await self._tasks.get(task_id, include_deleted=True)
                     skipped.append(title)
-                    continue
-                task = await self._tasks.create(
-                    title=title,
-                    description=f"Owner: {item.get('owner', 'Unassigned')} (thread {state['thread_id']})",
-                    status="open",
-                    priority=2,
-                    changed_by="workflow:meeting",
-                )
-                existing_titles.add(title.lower())
-                created.append(task)
+                except NotFoundError:
+                    try:
+                        task = await self._tasks.create(
+                            task_id=task_id, title=title,
+                            description=f"Owner: {owner} (thread {meeting_id})",
+                            status="open", priority=2, changed_by="workflow:meeting")
+                        created.append(task)
+                    except IntegrityError:
+                        # The task primary key also protects competing database writers.
+                        task = await self._tasks.get(task_id, include_deleted=True)
+                        skipped.append(title)
+                linked.append(task)
 
             if self._feed:
                 self._feed.publish(
@@ -494,7 +507,7 @@ class MeetingAnalyzerService:
                         "skipped_duplicates": len(skipped),
                     },
                 )
-            return {"created_tasks": created, "skipped_duplicates": skipped}
+            return {"created_tasks": created, "linked_tasks": linked, "skipped_duplicates": skipped}
 
         graph = StateGraph(_MeetingState)
         graph.add_node("extract", extract_node)
@@ -516,12 +529,14 @@ class MeetingAnalyzerService:
         transcript: str,
         thread_id: str | None = None,
         model_id: str | None = None,
+        meeting_id: str | None = None,
     ) -> dict[str, Any]:
         """Run the durable meeting analyzer graph and return extracted insights + created tasks."""
         tid = (thread_id or "").strip() or f"meeting-{uuid.uuid4().hex[:10]}"
         final = await self._graph.ainvoke(
             {
                 "thread_id": tid,
+                "meeting_id": meeting_id or tid,
                 "transcript": transcript,
                 "model_id": model_id,
                 "summary": "",
@@ -544,6 +559,7 @@ class MeetingAnalyzerService:
             "critique_notes": final["critique_notes"],
             "revisions": final["revisions"],
             "created_tasks": final["created_tasks"],
+            "linked_tasks": final.get("linked_tasks", []),
             "skipped_duplicates": final["skipped_duplicates"],
             "model_used": final["model_used"],
         }
@@ -557,6 +573,7 @@ class MeetingAnalyzerService:
             vals = dict(state.values or {})
             snapshots.append(
                 {
+                    "created_at": state.created_at,
                     "checkpoint_id": cfg.get("checkpoint_id"),
                     "parent_checkpoint_id": parent_cfg.get("checkpoint_id"),
                     "step": (state.metadata or {}).get("step"),
@@ -570,123 +587,3 @@ class MeetingAnalyzerService:
         if not snapshots:
             raise NotFoundError("workflow_run", thread_id)
         return {"thread_id": thread_id, "checkpoints": snapshots}
-
-
-class MemoryControlService:
-    """User-controlled M7 long-term memory with provenance, deduplication, conflict detection, and deletion."""
-
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
-        self._sessions = session_factory
-
-    async def remember(
-        self,
-        *,
-        subject: str,
-        fact_text: str,
-        source: str = "user",
-        confidence: float = 0.9,
-    ) -> dict[str, Any]:
-        clean_subj = subject.strip()
-        clean_fact = fact_text.strip()
-        now = utc_now()
-
-        async with self._sessions() as sess:
-            rows = (
-                await sess.execute(
-                    select(MemoryFactRow).where(MemoryFactRow.deleted_at.is_(None))
-                )
-            ).scalars().all()
-
-            same_subj = [r for r in rows if r.subject.strip().lower() == clean_subj.lower()]
-            for existing in same_subj:
-                if existing.fact_text.strip().lower() == clean_fact.lower():
-                    existing.confidence = max(existing.confidence, confidence)
-                    existing.source = source
-                    existing.version += 1
-                    existing.updated_at = now
-                    await sess.commit()
-                    return {
-                        "action": "deduplicated",
-                        "fact": {
-                            "id": existing.id,
-                            "subject": existing.subject,
-                            "fact_text": existing.fact_text,
-                            "source": existing.source,
-                            "confidence": existing.confidence,
-                            "version": existing.version,
-                        },
-                        "conflicts": [],
-                    }
-
-            conflicts = [
-                {"id": r.id, "fact_text": r.fact_text, "source": r.source}
-                for r in same_subj
-            ]
-            row = MemoryFactRow(
-                id=str(uuid.uuid4()),
-                version=1,
-                subject=clean_subj,
-                fact_text=clean_fact,
-                source=source,
-                confidence=confidence,
-                created_at=now,
-                updated_at=now,
-            )
-            sess.add(row)
-            await sess.commit()
-            return {
-                "action": "stored_with_conflict" if conflicts else "created",
-                "fact": {
-                    "id": row.id,
-                    "subject": row.subject,
-                    "fact_text": row.fact_text,
-                    "source": row.source,
-                    "confidence": row.confidence,
-                    "version": row.version,
-                },
-                "conflicts": conflicts,
-            }
-
-    async def explain(self, fact_id: str) -> dict[str, Any]:
-        """Answer 'Why do you believe this?' with source, confidence, and timestamp."""
-        async with self._sessions() as sess:
-            row = (
-                await sess.execute(
-                    select(MemoryFactRow).where(
-                        MemoryFactRow.id == fact_id, MemoryFactRow.deleted_at.is_(None)
-                    )
-                )
-            ).scalar_one_or_none()
-            if row is None:
-                raise NotFoundError("memory_fact", fact_id)
-            return {
-                "id": row.id,
-                "subject": row.subject,
-                "fact_text": row.fact_text,
-                "source": row.source,
-                "confidence": row.confidence,
-                "version": row.version,
-                "created_at": row.created_at.isoformat(),
-                "explanation": (
-                    f"Recorded about '{row.subject}' from source '{row.source}' "
-                    f"with confidence {row.confidence:.2f} (version {row.version}) "
-                    f"on {row.created_at.date().isoformat()}."
-                ),
-            }
-
-    async def forget(self, fact_id: str) -> dict[str, Any]:
-        """Soft-delete a remembered fact under user control."""
-        async with self._sessions() as sess:
-            row = (
-                await sess.execute(
-                    select(MemoryFactRow).where(
-                        MemoryFactRow.id == fact_id, MemoryFactRow.deleted_at.is_(None)
-                    )
-                )
-            ).scalar_one_or_none()
-            if row is None:
-                raise NotFoundError("memory_fact", fact_id)
-            row.deleted_at = utc_now()
-            row.updated_at = row.deleted_at
-            await sess.commit()
-            return {"deleted": True, "id": fact_id}
