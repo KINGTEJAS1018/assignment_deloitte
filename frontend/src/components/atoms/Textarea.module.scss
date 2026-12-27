@@ -1,0 +1,15 @@
+.textarea {
+  width: 100%;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  padding: 9px 11px;
+  font-size: 13.5px;
+  resize: vertical;
+  min-height: 90px;
+}
+
+.error {
+  border-color: var(--err-border);
+  background: var(--err-bg);
+}

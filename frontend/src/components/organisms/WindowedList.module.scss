@@ -1,0 +1,16 @@
+.viewport {
+  overflow-y: auto;
+  position: relative;
+}
+
+.spacer {
+  position: relative;
+  width: 100%;
+}
+
+.slice {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+}

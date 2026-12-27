@@ -47,3 +47,69 @@ export interface UsageSummaryResponse {
   total_cost_usd?: number;
   total_requests?: number;
 }
+
+// ------------------------------------------------------------------
+// M2: Tasks, Notes, History, Conflicts & Search
+// ------------------------------------------------------------------
+export type TaskStatus = 'open' | 'in_progress' | 'completed';
+
+export interface TaskRecord {
+  id: string;
+  version: number;
+  title: string;
+  description: string;
+  status: TaskStatus;
+  priority: number;
+  due_at: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface NoteRecord {
+  id: string;
+  version: number;
+  title: string;
+  content: string;
+  summary?: string | null;
+  tags: string[];
+  rel_path?: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface PagedResponse<T> {
+  items: T[];
+  total: number;
+  offset: number;
+  limit: number;
+}
+
+export interface MergeResponse<T> {
+  record: T;
+  had_conflict: boolean;
+  conflicted_fields: string[];
+}
+
+export interface HistoryEntry {
+  id: string;
+  entity_type: string;
+  entity_id: string;
+  version: number;
+  operation: string;
+  snapshot: Record<string, unknown>;
+  changed_by: string;
+  changed_at: string;
+}
+
+export interface ListQueryParams {
+  q?: string;
+  sort_by?: string;
+  descending?: boolean;
+  offset?: number;
+  limit?: number;
+  status?: string;
+  include_deleted?: boolean;
+}
+

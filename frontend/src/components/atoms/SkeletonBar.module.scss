@@ -1,0 +1,18 @@
+@keyframes shimmer {
+  0% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0.45;
+  }
+}
+
+.bar {
+  height: 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
+  animation: shimmer 1.2s ease-in-out infinite;
+}

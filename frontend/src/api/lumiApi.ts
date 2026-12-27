@@ -2,8 +2,14 @@ import { createApi, type BaseQueryFn } from '@reduxjs/toolkit/query/react';
 import type {
   FriendlyApiError,
   HealthResponse,
+  HistoryEntry,
+  ListQueryParams,
+  MergeResponse,
+  NoteRecord,
+  PagedResponse,
   SystemInfoResponse,
   SystemSettingsResponse,
+  TaskRecord,
   UsageSummaryResponse,
 } from './types';
 import { assertSameBackendOrigin } from './urlGuard';
@@ -13,8 +19,26 @@ export interface LumiQueryArgs {
   url: string;
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
+  headers?: Record<string, string>;
   timeoutMs?: number;
   skipAuth?: boolean;
+}
+
+function buildQueryString(params?: ListQueryParams): string {
+  if (!params) return '';
+  const search = new URLSearchParams();
+  for (const [key, val] of Object.entries(params)) {
+    if (val === undefined || val === null || val === '') continue;
+    search.set(key, String(val));
+  }
+  const str = search.toString();
+  return str ? `?${str}` : '';
+}
+
+export function createIdempotencyKey(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 const DEFAULT_TIMEOUT_MS = 8000;
@@ -43,7 +67,7 @@ export async function performLumiFetch(
   const onExternalAbort = () => controller.abort('cancelled');
   externalSignal?.addEventListener('abort', onExternalAbort);
 
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { ...(args.headers ?? {}) };
   if (args.body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
@@ -155,7 +179,7 @@ const lumiBaseQuery: BaseQueryFn<LumiQueryArgs, unknown, FriendlyApiError> = asy
 export const lumiApi = createApi({
   reducerPath: 'lumiApi',
   baseQuery: lumiBaseQuery,
-  tagTypes: ['Settings', 'SystemInfo', 'Usage'],
+  tagTypes: ['Settings', 'SystemInfo', 'Usage', 'Tasks', 'Notes', 'NoteHistory'],
   endpoints: (builder) => ({
     getHealth: builder.query<HealthResponse, void>({
       query: () => ({ url: '/api/v1/health', skipAuth: true }),
@@ -186,6 +210,130 @@ export const lumiApi = createApi({
     getSafetyMode: builder.query<{ dry_run: boolean }, void>({
       query: () => ({ url: '/api/v1/safety/mode' }),
     }),
+
+    // M2: Tasks
+    listTasks: builder.query<PagedResponse<TaskRecord>, ListQueryParams>({
+      query: (params) => ({
+        url: `/api/v1/tasks${buildQueryString({ limit: 50, offset: 0, ...params })}`,
+      }),
+      transformResponse: (raw: PagedResponse<TaskRecord> | TaskRecord[]) =>
+        Array.isArray(raw)
+          ? { items: raw, total: raw.length, offset: 0, limit: raw.length || 50 }
+          : raw,
+      providesTags: ['Tasks'],
+    }),
+    createTask: builder.mutation<
+      TaskRecord,
+      {
+        title: string;
+        description?: string;
+        status?: string;
+        priority?: number;
+        due_at?: string | null;
+        idempotencyKey?: string;
+      }
+    >({
+      query: ({ idempotencyKey, ...body }) => ({
+        url: '/api/v1/tasks',
+        method: 'POST',
+        body,
+        headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+      }),
+      invalidatesTags: ['Tasks'],
+    }),
+    updateTask: builder.mutation<
+      MergeResponse<TaskRecord>,
+      {
+        id: string;
+        expected_version: number;
+        title?: string;
+        description?: string;
+        status?: string;
+        priority?: number;
+        due_at?: string | null;
+        on_conflict?: 'auto_merge' | 'fail' | 'overwrite';
+        idempotencyKey?: string;
+      }
+    >({
+      query: ({ id, idempotencyKey, ...body }) => ({
+        url: `/api/v1/tasks/${id}`,
+        method: 'PATCH',
+        body,
+        headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+      }),
+      invalidatesTags: ['Tasks'],
+    }),
+    deleteTask: builder.mutation<TaskRecord, string>({
+      query: (id) => ({ url: `/api/v1/tasks/${id}`, method: 'DELETE' }),
+      invalidatesTags: ['Tasks'],
+    }),
+    restoreTask: builder.mutation<TaskRecord, string>({
+      query: (id) => ({ url: `/api/v1/tasks/${id}/restore`, method: 'POST' }),
+      invalidatesTags: ['Tasks'],
+    }),
+
+    // M2: Notes & History
+    listNotes: builder.query<PagedResponse<NoteRecord>, ListQueryParams>({
+      query: (params) => ({
+        url: `/api/v1/notes${buildQueryString({ limit: 50, offset: 0, ...params })}`,
+      }),
+      transformResponse: (raw: PagedResponse<NoteRecord> | NoteRecord[]) =>
+        Array.isArray(raw)
+          ? { items: raw, total: raw.length, offset: 0, limit: raw.length || 50 }
+          : raw,
+      providesTags: ['Notes'],
+    }),
+    createNote: builder.mutation<
+      NoteRecord,
+      { title: string; content?: string; tags?: string[]; idempotencyKey?: string }
+    >({
+      query: ({ idempotencyKey, ...body }) => ({
+        url: '/api/v1/notes',
+        method: 'POST',
+        body,
+        headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+      }),
+      invalidatesTags: ['Notes'],
+    }),
+    updateNote: builder.mutation<
+      MergeResponse<NoteRecord>,
+      {
+        id: string;
+        expected_version: number;
+        title?: string;
+        content?: string;
+        tags?: string[];
+        on_conflict?: 'auto_merge' | 'fail' | 'overwrite';
+        idempotencyKey?: string;
+      }
+    >({
+      query: ({ id, idempotencyKey, ...body }) => ({
+        url: `/api/v1/notes/${id}`,
+        method: 'PATCH',
+        body,
+        headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+      }),
+      invalidatesTags: ['Notes', 'NoteHistory'],
+    }),
+    deleteNote: builder.mutation<NoteRecord, string>({
+      query: (id) => ({ url: `/api/v1/notes/${id}`, method: 'DELETE' }),
+      invalidatesTags: ['Notes'],
+    }),
+    restoreNote: builder.mutation<NoteRecord, string>({
+      query: (id) => ({ url: `/api/v1/notes/${id}/restore`, method: 'POST' }),
+      invalidatesTags: ['Notes', 'NoteHistory'],
+    }),
+    getNoteHistory: builder.query<HistoryEntry[], string>({
+      query: (noteId) => ({ url: `/api/v1/notes/${noteId}/history` }),
+      providesTags: ['NoteHistory'],
+    }),
+    restoreNoteVersion: builder.mutation<NoteRecord, { noteId: string; version: number }>({
+      query: ({ noteId, version }) => ({
+        url: `/api/v1/notes/${noteId}/restore/${version}`,
+        method: 'POST',
+      }),
+      invalidatesTags: ['Notes', 'NoteHistory'],
+    }),
   }),
 });
 
@@ -196,4 +344,16 @@ export const {
   usePatchSystemSettingsMutation,
   useGetUsageSummaryQuery,
   useGetSafetyModeQuery,
+  useListTasksQuery,
+  useCreateTaskMutation,
+  useUpdateTaskMutation,
+  useDeleteTaskMutation,
+  useRestoreTaskMutation,
+  useListNotesQuery,
+  useCreateNoteMutation,
+  useUpdateNoteMutation,
+  useDeleteNoteMutation,
+  useRestoreNoteMutation,
+  useGetNoteHistoryQuery,
+  useRestoreNoteVersionMutation,
 } = lumiApi;

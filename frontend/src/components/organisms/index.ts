@@ -4,3 +4,7 @@ export { BannerSlot, type ActiveBanner } from './BannerSlot';
 export { ConnectCard } from './ConnectCard';
 export { SettingsTable } from './SettingsTable';
 export { SettingsSidebar } from './SettingsSidebar';
+export { WindowedList } from './WindowedList';
+export { ConflictModal, type ConflictModalProps } from './ConflictModal';
+export { TaskEditorDrawer, type TaskDraftValues } from './TaskEditorDrawer';
+export { NoteHistoryCompare } from './NoteHistoryCompare';
