@@ -385,3 +385,100 @@ class LangGraphWriteRow(Base):
     channel: Mapped[str] = mapped_column(String(128), nullable=False)
     type_tag: Mapped[str] = mapped_column(String(64), nullable=False)
     value_blob: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+
+
+class RedactionEventRow(Base):
+    __tablename__ = "redaction_events"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    category: Mapped[str] = mapped_column(String(64), nullable=False)
+    source: Mapped[str] = mapped_column(String(128), nullable=False)
+    masked_preview: Mapped[str] = mapped_column(String(256), nullable=False)
+    raw_value: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="hidden", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    revealed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class CustomAssistantRow(Base):
+    __tablename__ = "custom_assistants"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    system_prompt: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    routing_keywords_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    permissions_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    model_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class PluginRow(Base):
+    __tablename__ = "plugins"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    kind: Mapped[str] = mapped_column(String(64), default="local_tool", nullable=False)
+    endpoint: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    permissions_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    config_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class RoutingFeedbackRow(Base):
+    __tablename__ = "routing_feedback"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    predicted_assistants_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    corrected_assistant: Mapped[str] = mapped_column(String(128), nullable=False)
+    note: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class WorkflowVersionRow(Base):
+    __tablename__ = "workflow_versions"
+    __table_args__ = (Index("ix_workflow_versions_wf", "workflow_id", "version"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workflow_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    definition_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    summary: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class WorkflowTriggerRow(Base):
+    __tablename__ = "workflow_triggers"
+    __table_args__ = (Index("ix_workflow_triggers_wf", "workflow_id"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workflow_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    trigger_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    config_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class WorkflowBuilderRunRow(Base):
+    __tablename__ = "workflow_builder_runs"
+    __table_args__ = (Index("ix_workflow_builder_runs_wf", "workflow_id", "started_at"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workflow_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    workflow_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="running", nullable=False)
+    dry_run: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    trigger_source: Mapped[str] = mapped_column(String(128), default="manual", nullable=False)
+    input_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    variables_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    steps_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    compensated_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

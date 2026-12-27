@@ -433,6 +433,7 @@ class AssistantRepository:
             await sess.commit()
             return MergeOutcome(record=snap, had_conflict=had_conflict, conflicted_fields=conflicts)
 
+    @guarded("note:delete")
     async def soft_delete_note(self, note_id: str, *, changed_by: str = "system") -> dict[str, Any]:
         async with self._sessions() as sess:
             row = (await sess.execute(select(NoteRow).where(NoteRow.id == note_id))).scalar_one_or_none()
@@ -456,6 +457,7 @@ class AssistantRepository:
             await sess.commit()
             return snap
 
+    @guarded("note:restore")
     async def restore_note(self, note_id: str, *, changed_by: str = "system") -> dict[str, Any]:
         async with self._sessions() as sess:
             row = (await sess.execute(select(NoteRow).where(NoteRow.id == note_id))).scalar_one_or_none()
@@ -485,6 +487,7 @@ class AssistantRepository:
             await sess.commit()
             return snap
 
+    @guarded("note:restore_version")
     async def restore_note_version(
         self, note_id: str, target_version: int, *, changed_by: str = "system"
     ) -> dict[str, Any]:
@@ -1022,6 +1025,7 @@ class AssistantRepository:
             await sess.commit()
             return {"id": mid, "conversation_id": conversation_id, "role": role, "content": content}
 
+    @guarded("conversation:delete")
     async def hard_delete_conversation(self, conversation_id: str) -> None:
         async with self._sessions() as sess:
             row = (

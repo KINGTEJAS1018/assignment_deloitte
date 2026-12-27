@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 import math
 from pathlib import Path
@@ -11,9 +12,32 @@ from typing import Any
 
 from sqlalchemy import select, text
 
-from assistant.db.models import ApprovalRequestRow, AuditRecordRow, PolicyRuleRow, NoteRow, TaskRow, MemoryFactRow, utc_now
+from assistant.db.models import (
+    ApprovalRequestRow,
+    AuditRecordRow,
+    MemoryFactRow,
+    NoteRow,
+    PolicyRuleRow,
+    RedactionEventRow,
+    TaskRow,
+    utc_now,
+)
 from assistant.errors import AccessDeniedError, AssistantError, ConflictError, NotFoundError
 from assistant.safety_context import actor as current_actor, approval_id as current_approval
+
+_PII_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("api_key", re.compile(r"\b(?:sk|pk|tok|api)[-_][A-Za-z0-9_-]{8,}\b")),
+    ("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
+    ("ssn", re.compile(r"\b\d{3}-\d{2}-\d{4}\b")),
+    ("card", re.compile(r"\b(?:\d{4}[- ]?){3}\d{4}\b")),
+    ("phone", re.compile(r"(?<!\w)(?:\+?\d{1,3}[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?)\d{3}[-.\s]?\d{4}(?!\w)")),
+)
+
+
+def _mask_value(category: str, value: str) -> str:
+    if len(value) <= 4:
+        return f"[REDACTED:{category}]"
+    return f"{value[:2]}***{value[-2:]}"
 
 
 class SafetyControlService:
@@ -94,24 +118,242 @@ class SafetyControlService:
             return {"decision": effect, "audit": audit}
 
     async def set_rule(self, *, actor: str, action: str, effect: str, scope: dict[str, Any] | None = None, reason: str = "") -> dict[str, Any]:
-        if effect not in {"allow", "ask", "deny"}:
-            raise ValueError("Effect must be allow, ask or deny.")
-        scope = scope or {}
-        if set(scope) - {"folder_prefix", "max_spend_usd"}:
-            raise ValueError("Unsupported policy scope.")
-        if "folder_prefix" in scope:
-            if not isinstance(scope["folder_prefix"], str) or not scope["folder_prefix"].strip():
-                raise ValueError("Folder prefix must be a nonempty path.")
-            scope["folder_prefix"] = str(Path(scope["folder_prefix"]).expanduser().resolve())
-        if "max_spend_usd" in scope:
-            amount = scope["max_spend_usd"]
-            if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not math.isfinite(amount) or amount < 0:
-                raise ValueError("Maximum spend must be finite and nonnegative.")
+        scope = self._validate_rule(effect=effect, scope=scope)
         async with self._sessions() as session:
             row = PolicyRuleRow(id=str(uuid.uuid4()), actor=actor, action=action, effect=effect,
-                scope_json=json.dumps(scope or {}, sort_keys=True), reason=reason)
+                scope_json=json.dumps(scope, sort_keys=True), reason=reason)
             session.add(row); await session.commit()
-            return {"id": row.id, "actor": actor, "action": action, "effect": effect, "scope": scope or {}, "reason": reason}
+            return self._rule_dict(row)
+
+    @staticmethod
+    def _validate_rule(*, effect: str, scope: dict[str, Any] | None) -> dict[str, Any]:
+        if effect not in {"allow", "ask", "deny"}:
+            raise ValueError("Effect must be allow, ask or deny.")
+        cleaned = dict(scope or {})
+        if set(cleaned) - {"folder_prefix", "max_spend_usd"}:
+            raise ValueError("Unsupported policy scope.")
+        if "folder_prefix" in cleaned:
+            if not isinstance(cleaned["folder_prefix"], str) or not cleaned["folder_prefix"].strip():
+                raise ValueError("Folder prefix must be a nonempty path.")
+            cleaned["folder_prefix"] = str(Path(cleaned["folder_prefix"]).expanduser().resolve())
+        if "max_spend_usd" in cleaned:
+            amount = cleaned["max_spend_usd"]
+            if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not math.isfinite(amount) or amount < 0:
+                raise ValueError("Maximum spend must be finite and nonnegative.")
+        return cleaned
+
+    @staticmethod
+    def _rule_dict(row: PolicyRuleRow) -> dict[str, Any]:
+        return {
+            "id": row.id,
+            "actor": row.actor,
+            "action": row.action,
+            "effect": row.effect,
+            "scope": json.loads(row.scope_json),
+            "reason": row.reason,
+            "is_active": row.is_active,
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+            "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+        }
+
+    async def list_rules(self, *, active_only: bool = False) -> list[dict[str, Any]]:
+        async with self._sessions() as session:
+            stmt = select(PolicyRuleRow).order_by(PolicyRuleRow.created_at.desc())
+            if active_only:
+                stmt = stmt.where(PolicyRuleRow.is_active.is_(True))
+            rows = (await session.execute(stmt)).scalars().all()
+            return [self._rule_dict(row) for row in rows]
+
+    async def update_rule(
+        self,
+        rule_id: str,
+        *,
+        effect: str | None = None,
+        scope: dict[str, Any] | None = None,
+        reason: str | None = None,
+        is_active: bool | None = None,
+    ) -> dict[str, Any]:
+        async with self._sessions() as session:
+            row = await session.get(PolicyRuleRow, rule_id)
+            if row is None:
+                raise NotFoundError("policy_rule", rule_id)
+            new_effect = effect if effect is not None else row.effect
+            new_scope = json.loads(row.scope_json) if scope is None else scope
+            validated_scope = self._validate_rule(effect=new_effect, scope=new_scope)
+            row.effect = new_effect
+            row.scope_json = json.dumps(validated_scope, sort_keys=True)
+            if reason is not None:
+                row.reason = reason
+            if is_active is not None:
+                row.is_active = is_active
+            row.updated_at = utc_now()
+            await self._audit(session, "user", "safety.rule.update", "updated", {"rule_id": rule_id})
+            await session.commit()
+            return self._rule_dict(row)
+
+    async def delete_rule(self, rule_id: str) -> dict[str, Any]:
+        async with self._sessions() as session:
+            row = await session.get(PolicyRuleRow, rule_id)
+            if row is None:
+                raise NotFoundError("policy_rule", rule_id)
+            row.is_active = False
+            row.updated_at = utc_now()
+            await self._audit(session, "user", "safety.rule.delete", "deactivated", {"rule_id": rule_id})
+            await session.commit()
+            return {"id": rule_id, "deleted": True}
+
+    def check_rule(
+        self,
+        *,
+        actor: str,
+        action: str,
+        effect: str,
+        scope: dict[str, Any] | None = None,
+        reason: str = "",
+        sample_actor: str | None = None,
+        sample_action: str | None = None,
+        sample_payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Validate a draft rule and simulate how it evaluates a sample action without persisting."""
+        validated_scope = self._validate_rule(effect=effect, scope=scope)
+        s_actor = sample_actor or actor
+        s_action = sample_action or action
+        s_payload = sample_payload or {}
+        matches = (actor in (s_actor, "*")) and (action in (s_action, "*"))
+        outcome = "not_matched"
+        reasons: list[str] = []
+        if matches:
+            outcome = effect
+            folder = s_payload.get("folder") or s_payload.get("path")
+            if validated_scope.get("folder_prefix"):
+                root = Path(validated_scope["folder_prefix"]).expanduser().resolve()
+                if not folder or not Path(folder).expanduser().resolve().is_relative_to(root):
+                    outcome = "deny"
+                    reasons.append("Sample path is outside folder_prefix.")
+            if validated_scope.get("max_spend_usd") is not None:
+                spend = s_payload.get("spend_usd")
+                if not isinstance(spend, (int, float)) or isinstance(spend, bool) or not math.isfinite(spend) or spend < 0 or spend > validated_scope["max_spend_usd"]:
+                    outcome = "deny"
+                    reasons.append("Sample spend exceeds max_spend_usd or is invalid.")
+        return {
+            "valid": True,
+            "normalized_scope": validated_scope,
+            "matches_sample": matches,
+            "sample_outcome": outcome,
+            "reasons": reasons or ([reason] if reason else []),
+        }
+
+    async def list_approvals(self, *, status: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        async with self._sessions() as session:
+            await session.execute(text("BEGIN IMMEDIATE"))
+            rows = (await session.execute(
+                select(ApprovalRequestRow).order_by(ApprovalRequestRow.created_at.desc()).limit(limit)
+            )).scalars().all()
+            now = utc_now()
+            changed = False
+            for row in rows:
+                if row.status == "pending" and self._aware(row.expires_at) <= now:
+                    row.status = "denied"
+                    row.decided_at = now
+                    row.decision_reason = "expired"
+                    await self._audit(session, row.actor, row.action, "expired_denial", json.loads(row.payload_json))
+                    changed = True
+            if changed:
+                await session.commit()
+            result = [
+                {
+                    "id": row.id,
+                    "actor": row.actor,
+                    "action": row.action,
+                    "payload": json.loads(row.payload_json),
+                    "status": row.status,
+                    "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+                    "decided_at": row.decided_at.isoformat() if row.decided_at else None,
+                    "decision_reason": row.decision_reason,
+                    "created_at": row.created_at.isoformat() if row.created_at else None,
+                }
+                for row in rows
+                if status is None or row.status == status
+            ]
+            return result
+
+    async def record_alert(self, *, actor: str, action: str, alert_type: str, details: dict[str, Any] | None = None) -> dict[str, Any]:
+        async with self._sessions() as session:
+            await session.execute(text("BEGIN IMMEDIATE"))
+            audit = await self._audit(session, actor, action, alert_type, details or {})
+            await session.commit()
+            return audit
+
+    async def scan_and_redact(self, *, text_value: str, source: str = "manual") -> dict[str, Any]:
+        """Detect common PII/secrets, mask them, and persist hidden-item metadata."""
+        redacted = text_value
+        events: list[dict[str, Any]] = []
+        async with self._sessions() as session:
+            for category, pattern in _PII_PATTERNS:
+                for match in pattern.finditer(text_value):
+                    raw = match.group(0)
+                    masked = _mask_value(category, raw)
+                    row = RedactionEventRow(
+                        id=str(uuid.uuid4()),
+                        category=category,
+                        source=source,
+                        masked_preview=masked,
+                        raw_value=raw,
+                        status="hidden",
+                    )
+                    session.add(row)
+                    events.append({
+                        "id": row.id,
+                        "category": category,
+                        "source": source,
+                        "masked_preview": masked,
+                        "status": "hidden",
+                    })
+                    redacted = redacted.replace(raw, masked)
+            if events:
+                await self._audit(session, current_actor.get(), "private_data:redact", "redacted", {"counts": {"items": len(events)}})
+            await session.commit()
+        return {"redacted_text": redacted, "items": events, "count": len(events)}
+
+    async def list_redactions(self, *, status: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        async with self._sessions() as session:
+            stmt = select(RedactionEventRow).order_by(RedactionEventRow.created_at.desc()).limit(limit)
+            if status:
+                stmt = stmt.where(RedactionEventRow.status == status)
+            rows = (await session.execute(stmt)).scalars().all()
+            return [
+                {
+                    "id": row.id,
+                    "category": row.category,
+                    "source": row.source,
+                    "masked_preview": row.masked_preview,
+                    "status": row.status,
+                    "created_at": row.created_at.isoformat() if row.created_at else None,
+                    "revealed_at": row.revealed_at.isoformat() if row.revealed_at else None,
+                }
+                for row in rows
+            ]
+
+    async def reveal_redaction(self, redaction_id: str) -> dict[str, Any]:
+        gate = await self.check(action="private_data:reveal", payload={"redaction_id": redaction_id})
+        if not gate["executed"]:
+            raise AssistantError("Revealing hidden data requires approval or is blocked in dry-run.", code=gate["decision"], status_code=409, details=gate)
+        async with self._sessions() as session:
+            row = await session.get(RedactionEventRow, redaction_id)
+            if row is None:
+                raise NotFoundError("redaction", redaction_id)
+            row.status = "revealed"
+            row.revealed_at = utc_now()
+            await self._audit(session, current_actor.get(), "private_data:reveal", "revealed", {"category": row.category})
+            await session.commit()
+            return {
+                "id": row.id,
+                "category": row.category,
+                "source": row.source,
+                "raw_value": row.raw_value,
+                "masked_preview": row.masked_preview,
+                "status": row.status,
+            }
 
     async def decide_approval(self, approval_id: str, *, approved: bool, reason: str = "") -> dict[str, Any]:
         async with self._sessions() as session:
@@ -171,7 +413,10 @@ class SafetyControlService:
 
     async def alerts(self, *, limit: int = 100) -> list[dict[str, Any]]:
         audit = await self.audit(limit=limit)
-        return [row for row in audit["records"] if row["decision"] in {"denied", "approval_required", "expired_denial"}]
+        return [
+            row for row in audit["records"]
+            if row["decision"] in {"denied", "approval_required", "expired_denial", "unusual_spend", "unusual_file_access"}
+        ]
 
     async def export(self, *, scope: list[str]) -> dict[str, Any]:
         allowed = {"tasks", "notes", "memory"}

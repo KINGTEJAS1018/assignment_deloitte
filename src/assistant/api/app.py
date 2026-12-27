@@ -46,7 +46,12 @@ from assistant.api.schemas import (
     TaskUpdate,
     UploadInitRequest,
     WorkspaceRootRequest,
-    PolicyRuleRequest, PolicyDecisionRequest, ApprovalDecisionRequest, DataScopeRequest, SafetyModeRequest,
+    PolicyRuleRequest, PolicyRuleUpdateRequest, PolicyRuleCheckRequest,
+    PolicyDecisionRequest, ApprovalDecisionRequest, DataScopeRequest, SafetyModeRequest,
+    RedactionScanRequest, RouteDispatchRequest, RouteFeedbackRequest,
+    CustomAssistantCreate, CustomAssistantUpdate, PluginCreate, PluginUpdate,
+    WorkflowCreateRequest, WorkflowUpdateRequest, WorkflowRunRequest,
+    WorkflowTriggerCreate, WorkflowTriggerFireRequest,
 )
 from assistant.config import Settings, SettingsManager
 from assistant.db.migrations import current_revision
@@ -76,6 +81,8 @@ from assistant.safety_context import approval_id as safety_approval
 from assistant.workflows import MeetingAnalyzerService, MemoryControlService
 from assistant.workflows.drafts import DraftService
 from assistant.workflows.runs import MeetingRunService
+from assistant.workflows.routing import RoutingService
+from assistant.workflows.builder import WorkflowBuilderService
 
 _REQUEST_ID: ContextVar[str] = ContextVar("assistant_request_id", default="")
 _BEARER = HTTPBearer(auto_error=False)
@@ -110,6 +117,8 @@ _OPENAPI_TAGS = [
     {"name": "7. M5 LLM Gateway", "description": "Providers, models/pricing, default validation/warnings, retries/fallback & cost usage."},
     {"name": "8. M5 Assistants", "description": "LangGraph assistants (general, personalised, calendar, task), conversations & memory facts."},
     {"name": "9. M6 & M7 Prototype", "description": "Minimal RAG Q&A, durable LangGraph meeting workflow & user-controlled long-term memory."},
+    {"name": "10. M8 Safety & Control", "description": "Rules CRUD & pre-check, approvals, dry-run mode, audit verify, redactions, alerts, export & erase."},
+    {"name": "11. M9 Routing & Workflows", "description": "Single-entry router, feedback, custom assistants, plugins/tools, workflow builder, versions, simulate & triggers."},
 ]
 
 
@@ -181,6 +190,8 @@ def create_app(
     meeting_runs = MeetingRunService(repo._sessions, meeting_svc)
     draft_svc = DraftService(gateway_svc, repo._sessions)
     safety_svc = SafetyControlService(repo._sessions)
+    routing_svc = RoutingService(repo._sessions)
+    builder_svc = WorkflowBuilderService(repo._sessions, task_service=task_svc, note_service=note_svc)
     assistant_streams: dict[str, dict[str, Any]] = {}
 
     def _stream_event(stream_id: str, cursor: int, event: str, data: dict[str, Any]) -> str:
@@ -563,18 +574,26 @@ def create_app(
     # ------------------------------------------------------------------
     @app.get("/api/v1/files", tags=["5. Workspace Files"], summary="List files in workspace", dependencies=[Depends(_require_auth)])
     async def list_files(path: str = Query(default=".")) -> list[dict[str, object]]:
+        safe = boundary.resolve_safe_path(path)
+        await safety_svc.require(action="file:list", payload={"path": str(safe)})
         return file_svc.list_files(path)
 
     @app.get("/api/v1/files/content", tags=["5. Workspace Files"], summary="Read file (403 outside workspace)", dependencies=[Depends(_require_auth)])
     async def read_file(path: str = Query(min_length=1)) -> dict[str, str]:
+        safe = boundary.resolve_safe_path(path)
+        await safety_svc.require(action="file:read", payload={"path": str(safe)})
         return file_svc.read_text(path)
 
     @app.post("/api/v1/files", tags=["5. Workspace Files"], summary="Write file inside workspace", dependencies=[Depends(_require_auth)])
     async def write_file(body: FileWrite) -> dict[str, object]:
+        safe = boundary.resolve_safe_path(body.path)
+        await safety_svc.require(action="file:write", payload={"path": str(safe)})
         return file_svc.write_text(body.path, body.content)
 
     @app.delete("/api/v1/files", tags=["5. Workspace Files"], summary="Delete file inside workspace", dependencies=[Depends(_require_auth)])
     async def delete_file(path: str = Query(min_length=1)) -> dict[str, str]:
+        safe = boundary.resolve_safe_path(path)
+        await safety_svc.require(action="file:delete", payload={"path": str(safe)})
         return file_svc.delete_file(path)
 
     # ------------------------------------------------------------------
@@ -673,44 +692,79 @@ def create_app(
             backoff_seconds=body.backoff_seconds,
         )
 
-    @app.post("/api/v1/safety/decide", dependencies=[Depends(_require_auth)])
+    # ------------------------------------------------------------------
+    # 10. M8 Safety & Control
+    # ------------------------------------------------------------------
+    @app.post("/api/v1/safety/decide", tags=["10. M8 Safety & Control"], summary="Evaluate policy decision (supports dry-run)", dependencies=[Depends(_require_auth)])
     async def safety_decide(body: PolicyDecisionRequest) -> dict[str, Any]:
         return await safety_svc.decide(**body.model_dump())
 
-    @app.post("/api/v1/safety/rules", dependencies=[Depends(_require_auth)], status_code=status.HTTP_201_CREATED)
+    @app.get("/api/v1/safety/rules", tags=["10. M8 Safety & Control"], summary="List safety rules", dependencies=[Depends(_require_auth)])
+    async def list_safety_rules(active_only: bool = Query(default=False)) -> list[dict[str, Any]]:
+        return await safety_svc.list_rules(active_only=active_only)
+
+    @app.post("/api/v1/safety/rules", tags=["10. M8 Safety & Control"], summary="Create safety rule", dependencies=[Depends(_require_auth)], status_code=status.HTTP_201_CREATED)
     async def create_safety_rule(body: PolicyRuleRequest) -> dict[str, Any]:
         return await safety_svc.set_rule(**body.model_dump())
 
-    @app.post("/api/v1/safety/approvals/{approval_id}", dependencies=[Depends(_require_auth)])
+    @app.post("/api/v1/safety/rules/check", tags=["10. M8 Safety & Control"], summary="Check a draft rule and test on a sample action", dependencies=[Depends(_require_auth)])
+    async def check_safety_rule(body: PolicyRuleCheckRequest) -> dict[str, Any]:
+        return safety_svc.check_rule(**body.model_dump())
+
+    @app.patch("/api/v1/safety/rules/{rule_id}", tags=["10. M8 Safety & Control"], summary="Update safety rule", dependencies=[Depends(_require_auth)])
+    async def update_safety_rule(rule_id: str, body: PolicyRuleUpdateRequest) -> dict[str, Any]:
+        return await safety_svc.update_rule(rule_id, **body.model_dump(exclude_none=True))
+
+    @app.delete("/api/v1/safety/rules/{rule_id}", tags=["10. M8 Safety & Control"], summary="Deactivate safety rule", dependencies=[Depends(_require_auth)])
+    async def delete_safety_rule(rule_id: str) -> dict[str, Any]:
+        return await safety_svc.delete_rule(rule_id)
+
+    @app.get("/api/v1/safety/approvals", tags=["10. M8 Safety & Control"], summary="List approval requests (auto-expires stale ones)", dependencies=[Depends(_require_auth)])
+    async def list_safety_approvals(status_filter: str | None = Query(default=None, alias="status"), limit: int = Query(default=100, ge=1, le=500)) -> list[dict[str, Any]]:
+        return await safety_svc.list_approvals(status=status_filter, limit=limit)
+
+    @app.post("/api/v1/safety/approvals/{approval_id}", tags=["10. M8 Safety & Control"], summary="Approve or deny a pending request", dependencies=[Depends(_require_auth)])
     async def decide_safety_approval(approval_id: str, body: ApprovalDecisionRequest) -> dict[str, Any]:
         return await safety_svc.decide_approval(approval_id, **body.model_dump())
 
-    @app.get("/api/v1/safety/audit", dependencies=[Depends(_require_auth)])
+    @app.get("/api/v1/safety/audit", tags=["10. M8 Safety & Control"], summary="Search and verify hash-chained audit log", dependencies=[Depends(_require_auth)])
     async def safety_audit(limit: int = Query(default=100, ge=1, le=500), offset: int = Query(default=0, ge=0), q: str = "") -> dict[str, Any]:
         return await safety_svc.audit(limit=limit, offset=offset, query=q)
 
-    @app.get("/api/v1/safety/mode", dependencies=[Depends(_require_auth)])
+    @app.get("/api/v1/safety/mode", tags=["10. M8 Safety & Control"], summary="Get persistent dry-run mode", dependencies=[Depends(_require_auth)])
     async def get_safety_mode() -> dict[str, Any]:
         return await safety_svc.mode()
 
-    @app.put("/api/v1/safety/mode", dependencies=[Depends(_require_auth)])
+    @app.put("/api/v1/safety/mode", tags=["10. M8 Safety & Control"], summary="Toggle persistent dry-run mode", dependencies=[Depends(_require_auth)])
     async def set_safety_mode(body: SafetyModeRequest) -> dict[str, Any]:
         return await safety_svc.mode(body.dry_run)
 
-    @app.post("/api/v1/safety/private-data/reveal", dependencies=[Depends(_require_auth)])
+    @app.post("/api/v1/safety/private-data/reveal", tags=["10. M8 Safety & Control"], summary="Authorize revealing private data", dependencies=[Depends(_require_auth)])
     async def authorize_private_data_reveal(body: PolicyDecisionRequest) -> dict[str, Any]:
         result = await safety_svc.check(action="private_data:reveal", payload=body.payload)
         return {"authorized": result["executed"], "decision": result}
 
-    @app.get("/api/v1/safety/alerts", dependencies=[Depends(_require_auth)])
+    @app.post("/api/v1/safety/redactions/scan", tags=["10. M8 Safety & Control"], summary="Scan & mask personal data, logging hidden items", dependencies=[Depends(_require_auth)])
+    async def scan_redactions(body: RedactionScanRequest) -> dict[str, Any]:
+        return await safety_svc.scan_and_redact(text_value=body.text, source=body.source)
+
+    @app.get("/api/v1/safety/redactions", tags=["10. M8 Safety & Control"], summary="View what personal data was hidden", dependencies=[Depends(_require_auth)])
+    async def list_redactions(status_filter: str | None = Query(default=None, alias="status"), limit: int = Query(default=100, ge=1, le=500)) -> list[dict[str, Any]]:
+        return await safety_svc.list_redactions(status=status_filter, limit=limit)
+
+    @app.post("/api/v1/safety/redactions/{redaction_id}/reveal", tags=["10. M8 Safety & Control"], summary="Undo hiding for a redaction when allowed", dependencies=[Depends(_require_auth)])
+    async def reveal_redaction(redaction_id: str) -> dict[str, Any]:
+        return await safety_svc.reveal_redaction(redaction_id)
+
+    @app.get("/api/v1/safety/alerts", tags=["10. M8 Safety & Control"], summary="List safety, spend & file-access alerts", dependencies=[Depends(_require_auth)])
     async def safety_alerts(limit: int = Query(default=100, ge=1, le=500)) -> list[dict[str, Any]]:
         return await safety_svc.alerts(limit=limit)
 
-    @app.post("/api/v1/safety/export", dependencies=[Depends(_require_auth)])
+    @app.post("/api/v1/safety/export", tags=["10. M8 Safety & Control"], summary="Export user data by scope", dependencies=[Depends(_require_auth)])
     async def export_data(body: DataScopeRequest) -> dict[str, Any]:
         return await safety_svc.export(scope=body.scope)
 
-    @app.post("/api/v1/safety/erase", dependencies=[Depends(_require_auth)])
+    @app.post("/api/v1/safety/erase", tags=["10. M8 Safety & Control"], summary="Preview or confirm erasing user data", dependencies=[Depends(_require_auth)])
     async def erase_data(body: DataScopeRequest) -> dict[str, Any]:
         return await safety_svc.erase(scope=body.scope, confirmation_token=body.confirmation_token)
 
@@ -1107,5 +1161,129 @@ def create_app(
     @app.delete("/api/v1/memory-facts/{fact_id}", tags=["9. M6 & M7 Prototype"], summary="Forget a saved memory fact", dependencies=[Depends(_require_auth)])
     async def forget_memory_fact(fact_id: str) -> dict[str, Any]:
         return await memory_svc.forget(fact_id)
+
+    # ------------------------------------------------------------------
+    # 11. M9 Routing, Custom Assistants, Plugins & Workflow Builder
+    # ------------------------------------------------------------------
+    @app.post("/api/v1/router/dispatch", tags=["11. M9 Routing & Workflows"], summary="Route a message to the right assistant(s)", dependencies=[Depends(_require_auth)])
+    async def router_dispatch(body: RouteDispatchRequest) -> dict[str, Any]:
+        decision = await routing_svc.route(body.message)
+        if body.execute and not decision["none_fits"]:
+            responses: list[dict[str, Any]] = []
+            for item in decision["candidates"]:
+                if item["kind"] == "builtin" and item["assistant"] in decision["handled_by"]:
+                    responses.append(await assistant_svc.chat(
+                        assistant_name=item["assistant"],
+                        message=body.message,
+                        conversation_id=body.conversation_id,
+                        model_id=body.model_id,
+                        run_id=_REQUEST_ID.get() or None,
+                    ))
+            decision["responses"] = responses
+        return decision
+
+    @app.post("/api/v1/router/feedback", tags=["11. M9 Routing & Workflows"], summary="Record 'wrong assistant' routing feedback", dependencies=[Depends(_require_auth)], status_code=status.HTTP_201_CREATED)
+    async def router_feedback(body: RouteFeedbackRequest) -> dict[str, Any]:
+        return await routing_svc.record_feedback(**body.model_dump())
+
+    @app.get("/api/v1/router/feedback", tags=["11. M9 Routing & Workflows"], summary="List routing feedback records", dependencies=[Depends(_require_auth)])
+    async def list_router_feedback(limit: int = Query(default=50, ge=1, le=200)) -> list[dict[str, Any]]:
+        return await routing_svc.list_feedback(limit=limit)
+
+    @app.get("/api/v1/assistants/custom", tags=["11. M9 Routing & Workflows"], summary="List custom assistants", dependencies=[Depends(_require_auth)])
+    async def list_custom_assistants() -> list[dict[str, Any]]:
+        return await routing_svc.list_custom_assistants()
+
+    @app.post("/api/v1/assistants/custom", tags=["11. M9 Routing & Workflows"], summary="Create a custom assistant with permissions", dependencies=[Depends(_require_auth)], status_code=status.HTTP_201_CREATED)
+    async def create_custom_assistant(body: CustomAssistantCreate) -> dict[str, Any]:
+        return await routing_svc.create_custom_assistant(**body.model_dump())
+
+    @app.patch("/api/v1/assistants/custom/{assistant_id}", tags=["11. M9 Routing & Workflows"], summary="Update a custom assistant", dependencies=[Depends(_require_auth)])
+    async def update_custom_assistant(assistant_id: str, body: CustomAssistantUpdate) -> dict[str, Any]:
+        return await routing_svc.update_custom_assistant(assistant_id, **body.model_dump(exclude_unset=True))
+
+    @app.delete("/api/v1/assistants/custom/{assistant_id}", tags=["11. M9 Routing & Workflows"], summary="Delete a custom assistant", dependencies=[Depends(_require_auth)])
+    async def delete_custom_assistant(assistant_id: str) -> dict[str, Any]:
+        return await routing_svc.delete_custom_assistant(assistant_id)
+
+    @app.get("/api/v1/plugins", tags=["11. M9 Routing & Workflows"], summary="List registered plug-ins and permissions", dependencies=[Depends(_require_auth)])
+    async def list_plugins() -> list[dict[str, Any]]:
+        return await routing_svc.list_plugins()
+
+    @app.post("/api/v1/plugins", tags=["11. M9 Routing & Workflows"], summary="Register a plug-in/tool with explicit permissions", dependencies=[Depends(_require_auth)], status_code=status.HTTP_201_CREATED)
+    async def create_plugin(body: PluginCreate) -> dict[str, Any]:
+        return await routing_svc.create_plugin(**body.model_dump())
+
+    @app.patch("/api/v1/plugins/{plugin_id}", tags=["11. M9 Routing & Workflows"], summary="Update a plug-in/tool", dependencies=[Depends(_require_auth)])
+    async def update_plugin(plugin_id: str, body: PluginUpdate) -> dict[str, Any]:
+        return await routing_svc.update_plugin(plugin_id, **body.model_dump(exclude_unset=True))
+
+    @app.delete("/api/v1/plugins/{plugin_id}", tags=["11. M9 Routing & Workflows"], summary="Delete a plug-in/tool", dependencies=[Depends(_require_auth)])
+    async def delete_plugin(plugin_id: str) -> dict[str, Any]:
+        return await routing_svc.delete_plugin(plugin_id)
+
+    @app.get("/api/v1/workflows", tags=["11. M9 Routing & Workflows"], summary="List saved builder workflows", dependencies=[Depends(_require_auth)])
+    async def list_builder_workflows() -> list[dict[str, Any]]:
+        return await builder_svc.list_workflows()
+
+    @app.post("/api/v1/workflows", tags=["11. M9 Routing & Workflows"], summary="Create and validate a builder workflow", dependencies=[Depends(_require_auth)], status_code=status.HTTP_201_CREATED)
+    async def create_builder_workflow(body: WorkflowCreateRequest) -> dict[str, Any]:
+        return await builder_svc.create_workflow(**body.model_dump())
+
+    @app.post("/api/v1/workflows/triggers/fire", tags=["11. M9 Routing & Workflows"], summary="Fire workflows matching a trigger event", dependencies=[Depends(_require_auth)])
+    async def fire_workflow_trigger(body: WorkflowTriggerFireRequest) -> list[dict[str, Any]]:
+        return await builder_svc.fire_trigger(body.trigger_type, body.payload, dry_run=body.dry_run)
+
+    @app.delete("/api/v1/workflows/triggers/{trigger_id}", tags=["11. M9 Routing & Workflows"], summary="Delete a workflow trigger", dependencies=[Depends(_require_auth)])
+    async def delete_workflow_trigger(trigger_id: str) -> dict[str, Any]:
+        return await builder_svc.delete_trigger(trigger_id)
+
+    @app.get("/api/v1/workflows/builder-runs/{run_id}", tags=["11. M9 Routing & Workflows"], summary="Get a builder workflow run record", dependencies=[Depends(_require_auth)])
+    async def get_builder_run(run_id: str) -> dict[str, Any]:
+        return await builder_svc.get_run(run_id)
+
+    @app.get("/api/v1/workflows/{workflow_id}", tags=["11. M9 Routing & Workflows"], summary="Get a builder workflow", dependencies=[Depends(_require_auth)])
+    async def get_builder_workflow(workflow_id: str) -> dict[str, Any]:
+        return await builder_svc.get_workflow(workflow_id)
+
+    @app.put("/api/v1/workflows/{workflow_id}", tags=["11. M9 Routing & Workflows"], summary="Update workflow and save a new version", dependencies=[Depends(_require_auth)])
+    async def update_builder_workflow(workflow_id: str, body: WorkflowUpdateRequest) -> dict[str, Any]:
+        return await builder_svc.update_workflow(workflow_id, **body.model_dump())
+
+    @app.post("/api/v1/workflows/{workflow_id}/validate", tags=["11. M9 Routing & Workflows"], summary="Validate workflow steps & edges (points to exact step)", dependencies=[Depends(_require_auth)])
+    async def validate_builder_workflow(workflow_id: str, definition: dict[str, Any] | None = None) -> dict[str, Any]:
+        return await builder_svc.validate_workflow(workflow_id, definition=definition)
+
+    @app.get("/api/v1/workflows/{workflow_id}/versions", tags=["11. M9 Routing & Workflows"], summary="List saved workflow versions", dependencies=[Depends(_require_auth)])
+    async def list_workflow_versions(workflow_id: str) -> list[dict[str, Any]]:
+        return await builder_svc.list_versions(workflow_id)
+
+    @app.get("/api/v1/workflows/{workflow_id}/versions/compare", tags=["11. M9 Routing & Workflows"], summary="Compare two workflow versions", dependencies=[Depends(_require_auth)])
+    async def compare_workflow_versions(workflow_id: str, left: int = Query(ge=1), right: int = Query(ge=1)) -> dict[str, Any]:
+        return await builder_svc.compare_versions(workflow_id, left, right)
+
+    @app.post("/api/v1/workflows/{workflow_id}/versions/{version}/restore", tags=["11. M9 Routing & Workflows"], summary="Restore a previous workflow version", dependencies=[Depends(_require_auth)])
+    async def restore_workflow_version(workflow_id: str, version: int) -> dict[str, Any]:
+        return await builder_svc.restore_version(workflow_id, version)
+
+    @app.post("/api/v1/workflows/{workflow_id}/simulate", tags=["11. M9 Routing & Workflows"], summary="Simulate workflow in dry-run mode", dependencies=[Depends(_require_auth)])
+    async def simulate_builder_workflow(workflow_id: str, body: WorkflowRunRequest) -> dict[str, Any]:
+        return await builder_svc.execute(workflow_id, input_data=body.input, dry_run=True, trigger_source="simulate")
+
+    @app.post("/api/v1/workflows/{workflow_id}/run", tags=["11. M9 Routing & Workflows"], summary="Execute workflow with compensation on failure", dependencies=[Depends(_require_auth)])
+    async def run_builder_workflow(workflow_id: str, body: WorkflowRunRequest) -> dict[str, Any]:
+        return await builder_svc.execute(workflow_id, input_data=body.input, dry_run=False, trigger_source="manual")
+
+    @app.get("/api/v1/workflows/{workflow_id}/runs", tags=["11. M9 Routing & Workflows"], summary="List workflow run history", dependencies=[Depends(_require_auth)])
+    async def list_builder_runs(workflow_id: str, limit: int = Query(default=50, ge=1, le=200)) -> list[dict[str, Any]]:
+        return await builder_svc.list_runs(workflow_id, limit=limit)
+
+    @app.get("/api/v1/workflows/{workflow_id}/triggers", tags=["11. M9 Routing & Workflows"], summary="List triggers for a workflow", dependencies=[Depends(_require_auth)])
+    async def list_workflow_triggers(workflow_id: str) -> list[dict[str, Any]]:
+        return await builder_svc.list_triggers(workflow_id)
+
+    @app.post("/api/v1/workflows/{workflow_id}/triggers", tags=["11. M9 Routing & Workflows"], summary="Add a trigger to a workflow", dependencies=[Depends(_require_auth)], status_code=status.HTTP_201_CREATED)
+    async def create_workflow_trigger(workflow_id: str, body: WorkflowTriggerCreate) -> dict[str, Any]:
+        return await builder_svc.add_trigger(workflow_id, **body.model_dump())
 
     return app

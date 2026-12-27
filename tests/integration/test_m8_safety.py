@@ -69,5 +69,40 @@ def test_m8_policy_approval_dry_run_and_audit(tmp_path: Path, monkeypatch) -> No
         assert simulated.status_code == 409 and simulated.json()["code"] == "dry_run"
         assert client.get("/api/v1/tasks", headers=headers).json() == before
         client.put("/api/v1/safety/mode", headers=headers, json={"dry_run": False})
+
+        # M8 completion: rules CRUD & pre-check
+        check = client.post("/api/v1/safety/rules/check", headers=headers, json={
+            "actor": "user", "action": "purchase", "effect": "allow",
+            "scope": {"max_spend_usd": 10}, "sample_payload": {"spend_usd": 25},
+        })
+        assert check.status_code == 200 and check.json()["valid"] is True and check.json()["sample_outcome"] == "deny"
+        rules = client.get("/api/v1/safety/rules", headers=headers).json()
+        assert len(rules) >= 1
+        rid = rules[0]["id"]
+        assert client.patch(f"/api/v1/safety/rules/{rid}", headers=headers, json={"reason": "Updated"}).status_code == 200
+        assert client.delete(f"/api/v1/safety/rules/{rid}", headers=headers).status_code == 200
+
+        # M8 completion: approvals listing
+        approvals = client.get("/api/v1/safety/approvals", headers=headers)
+        assert approvals.status_code == 200 and len(approvals.json()) >= 1
+
+        # M8 completion: file policy enforced on real /api/v1/files route
+        deny_file = client.post("/api/v1/safety/rules", headers=headers, json={
+            "actor": "user", "action": "file:write", "effect": "deny", "reason": "No writes",
+        })
+        assert deny_file.status_code == 201
+        assert client.post("/api/v1/files", headers=headers, json={"path": "blocked.txt", "content": "nope"}).status_code == 403
+
+        # M8 completion: PII redaction scan, list & reveal
+        scanned = client.post("/api/v1/safety/redactions/scan", headers=headers, json={
+            "text": "Contact me at alice@example.com or 555-123-4567", "source": "chat",
+        })
+        assert scanned.status_code == 200 and scanned.json()["count"] >= 1
+        assert "alice@example.com" not in scanned.json()["redacted_text"]
+        red_id = scanned.json()["items"][0]["id"]
+        assert len(client.get("/api/v1/safety/redactions", headers=headers).json()) >= 1
+        revealed = client.post(f"/api/v1/safety/redactions/{red_id}/reveal", headers=headers)
+        assert revealed.status_code == 200 and revealed.json()["status"] == "revealed"
+        assert client.get("/api/v1/safety/audit", headers=headers).json()["valid"] is True
     finally:
         asyncio.run(env["engine"].dispose())

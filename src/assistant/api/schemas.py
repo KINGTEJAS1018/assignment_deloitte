@@ -456,3 +456,107 @@ class MemoryFactUpdate(BaseModel):
     subject: str | None = Field(default=None, min_length=1, max_length=250)
     fact_text: str | None = Field(default=None, min_length=1, max_length=2000)
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+# M8 completion schemas
+class PolicyRuleUpdateRequest(BaseModel):
+    effect: str | None = Field(default=None, pattern="^(allow|ask|deny)$")
+    scope: dict[str, Any] | None = None
+    reason: str | None = Field(default=None, max_length=500)
+    is_active: bool | None = None
+
+
+class PolicyRuleCheckRequest(BaseModel):
+    actor: str = Field(min_length=1, max_length=128)
+    action: str = Field(min_length=1, max_length=128)
+    effect: str = Field(pattern="^(allow|ask|deny)$")
+    scope: dict[str, Any] = Field(default_factory=dict)
+    reason: str = Field(default="", max_length=500)
+    sample_actor: str | None = None
+    sample_action: str | None = None
+    sample_payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class RedactionScanRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=50000)
+    source: str = Field(default="manual", min_length=1, max_length=128)
+
+
+# M9 routing, custom assistants, plugins & workflow builder schemas
+class RouteDispatchRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=10000)
+    execute: bool = False
+    conversation_id: str | None = None
+    model_id: str | None = None
+
+
+class RouteFeedbackRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=10000)
+    predicted_assistants: list[str] = Field(default_factory=list)
+    corrected_assistant: str = Field(min_length=1, max_length=128)
+    note: str = Field(default="", max_length=500)
+
+
+class CustomAssistantCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    description: str = Field(default="", max_length=2000)
+    system_prompt: str = Field(default="", max_length=10000)
+    routing_keywords: list[str] = Field(default_factory=list)
+    permissions: list[str] = Field(default_factory=list)
+    model_id: str | None = None
+
+
+class CustomAssistantUpdate(BaseModel):
+    description: str | None = None
+    system_prompt: str | None = None
+    routing_keywords: list[str] | None = None
+    permissions: list[str] | None = None
+    model_id: str | None = None
+    is_active: bool | None = None
+
+
+class PluginCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    description: str = Field(default="", max_length=2000)
+    kind: str = Field(default="local_tool", min_length=1, max_length=64)
+    endpoint: str = Field(default="", max_length=500)
+    permissions: list[str] = Field(default_factory=list)
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class PluginUpdate(BaseModel):
+    description: str | None = None
+    kind: str | None = None
+    endpoint: str | None = None
+    permissions: list[str] | None = None
+    config: dict[str, Any] | None = None
+    is_enabled: bool | None = None
+
+
+class WorkflowCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=250)
+    description: str = Field(default="", max_length=2000)
+    definition: dict[str, Any]
+    summary: str = Field(default="Initial version", max_length=500)
+
+
+class WorkflowUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=250)
+    description: str | None = None
+    definition: dict[str, Any] | None = None
+    summary: str = Field(default="Updated version", max_length=500)
+
+
+class WorkflowRunRequest(BaseModel):
+    input: dict[str, Any] = Field(default_factory=dict)
+
+
+class WorkflowTriggerCreate(BaseModel):
+    trigger_type: str = Field(pattern="^(schedule|file_change|inbox_item|calendar_event|workflow_completed)$")
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class WorkflowTriggerFireRequest(BaseModel):
+    trigger_type: str = Field(pattern="^(schedule|file_change|inbox_item|calendar_event|workflow_completed)$")
+    payload: dict[str, Any] = Field(default_factory=dict)
+    dry_run: bool = False
