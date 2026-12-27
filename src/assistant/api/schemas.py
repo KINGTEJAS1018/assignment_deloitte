@@ -196,6 +196,36 @@ class JobCreate(BaseModel):
     backoff_seconds: float = Field(default=1.0, ge=0.0, le=3600.0)
 
 
+class PolicyRuleRequest(BaseModel):
+    actor: str = Field(min_length=1, max_length=128)
+    action: str = Field(min_length=1, max_length=128)
+    effect: str = Field(pattern="^(allow|ask|deny)$")
+    scope: dict[str, Any] = Field(default_factory=dict)
+    reason: str = Field(default="", max_length=500)
+
+
+class PolicyDecisionRequest(BaseModel):
+    actor: str = Field(min_length=1, max_length=128)
+    action: str = Field(min_length=1, max_length=128)
+    payload: dict[str, Any] = Field(default_factory=dict)
+    dry_run: bool = False
+
+
+class ApprovalDecisionRequest(BaseModel):
+    approved: bool
+    reason: str = Field(default="", max_length=500)
+
+
+class SafetyModeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    dry_run: bool
+
+
+class DataScopeRequest(BaseModel):
+    scope: list[str] = Field(min_length=1, max_length=3)
+    confirmation_token: str | None = None
+
+
 class ScheduleCreate(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={

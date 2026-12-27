@@ -27,6 +27,7 @@ from assistant.db.models import (
     utc_now,
 )
 from assistant.errors import ConflictError, NotFoundError
+from assistant.safety_context import guarded
 
 
 def _new_id() -> str:
@@ -269,6 +270,7 @@ class AssistantRepository:
     # ------------------------------------------------------------------
     # Notes
     # ------------------------------------------------------------------
+    @guarded("note:create")
     async def create_note(
         self,
         *,
@@ -355,6 +357,7 @@ class AssistantRepository:
                 return items
             return {"items": items, "total": total or 0, "offset": offset, "limit": limit}
 
+    @guarded("note:update")
     async def update_note(
         self,
         note_id: str,
@@ -449,6 +452,7 @@ class AssistantRepository:
                 snapshot=snap,
                 changed_by=changed_by,
             )
+            await self._delete_fts(sess, entity_type="note", entity_id=note_id)
             await sess.commit()
             return snap
 
@@ -523,6 +527,7 @@ class AssistantRepository:
     # ------------------------------------------------------------------
     # Tasks
     # ------------------------------------------------------------------
+    @guarded("task:create")
     async def create_task(
         self,
         *,
@@ -610,6 +615,7 @@ class AssistantRepository:
                 return items
             return {"items": items, "total": total or 0, "offset": offset, "limit": limit}
 
+    @guarded("task:update")
     async def update_task(
         self,
         task_id: str,
@@ -696,6 +702,7 @@ class AssistantRepository:
             await sess.commit()
             return MergeOutcome(record=snap, had_conflict=had_conflict, conflicted_fields=conflicts)
 
+    @guarded("task:delete")
     async def soft_delete_task(self, task_id: str, *, changed_by: str = "system") -> dict[str, Any]:
         async with self._sessions() as sess:
             row = (await sess.execute(select(TaskRow).where(TaskRow.id == task_id))).scalar_one_or_none()
@@ -718,6 +725,7 @@ class AssistantRepository:
             await sess.commit()
             return snap
 
+    @guarded("task:erase")
     async def hard_delete_task(self, task_id: str) -> None:
         async with self._sessions() as sess:
             row = (await sess.execute(select(TaskRow).where(TaskRow.id == task_id))).scalar_one_or_none()
@@ -731,6 +739,7 @@ class AssistantRepository:
     # ------------------------------------------------------------------
     # Events
     # ------------------------------------------------------------------
+    @guarded("event:create")
     async def create_event(
         self,
         *,
@@ -801,6 +810,7 @@ class AssistantRepository:
             rows = (await sess.execute(stmt)).scalars().all()
             return [self._event_dict(r) for r in rows]
 
+    @guarded("event:update")
     async def update_event(
         self,
         event_id: str,
@@ -890,6 +900,7 @@ class AssistantRepository:
     # ------------------------------------------------------------------
     # Conversations, Messages (CASCADE), Workflows & Memory Facts
     # ------------------------------------------------------------------
+    @guarded("conversation:create")
     async def create_conversation(
         self,
         *,
@@ -975,6 +986,7 @@ class AssistantRepository:
                 for r in rows
             ]
 
+    @guarded("message:create")
     async def add_message(
         self, conversation_id: str, *, role: str, content: str
     ) -> dict[str, Any]:
@@ -1027,6 +1039,7 @@ class AssistantRepository:
             await sess.delete(row)
             await sess.commit()
 
+    @guarded("workflow:create")
     async def create_workflow(
         self,
         *,

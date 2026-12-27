@@ -46,6 +46,7 @@ from assistant.api.schemas import (
     TaskUpdate,
     UploadInitRequest,
     WorkspaceRootRequest,
+    PolicyRuleRequest, PolicyDecisionRequest, ApprovalDecisionRequest, DataScopeRequest, SafetyModeRequest,
 )
 from assistant.config import Settings, SettingsManager
 from assistant.db.migrations import current_revision
@@ -70,6 +71,8 @@ from assistant.services import (
     TaskService,
     WorkspaceBoundary,
 )
+from assistant.services.safety import SafetyControlService
+from assistant.safety_context import approval_id as safety_approval
 from assistant.workflows import MeetingAnalyzerService, MemoryControlService
 from assistant.workflows.drafts import DraftService
 from assistant.workflows.runs import MeetingRunService
@@ -177,6 +180,7 @@ def create_app(
     )
     meeting_runs = MeetingRunService(repo._sessions, meeting_svc)
     draft_svc = DraftService(gateway_svc, repo._sessions)
+    safety_svc = SafetyControlService(repo._sessions)
     assistant_streams: dict[str, dict[str, Any]] = {}
 
     def _stream_event(stream_id: str, cursor: int, event: str, data: dict[str, Any]) -> str:
@@ -215,6 +219,7 @@ def create_app(
     async def _guard_and_observe(request: Request, call_next: Any) -> Any:
         req_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
         ctx_token = _REQUEST_ID.set(req_id)
+        approval_token = safety_approval.set(request.headers.get("X-Approval-ID"))
         settings = settings_manager.current
         try:
             content_len = request.headers.get("content-length")
@@ -246,6 +251,7 @@ def create_app(
             return response
         finally:
             _REQUEST_ID.reset(ctx_token)
+            safety_approval.reset(approval_token)
 
     def _require_auth(
         credentials: HTTPAuthorizationCredentials | None = Depends(_BEARER),
@@ -666,6 +672,47 @@ def create_app(
             max_attempts=body.max_attempts,
             backoff_seconds=body.backoff_seconds,
         )
+
+    @app.post("/api/v1/safety/decide", dependencies=[Depends(_require_auth)])
+    async def safety_decide(body: PolicyDecisionRequest) -> dict[str, Any]:
+        return await safety_svc.decide(**body.model_dump())
+
+    @app.post("/api/v1/safety/rules", dependencies=[Depends(_require_auth)], status_code=status.HTTP_201_CREATED)
+    async def create_safety_rule(body: PolicyRuleRequest) -> dict[str, Any]:
+        return await safety_svc.set_rule(**body.model_dump())
+
+    @app.post("/api/v1/safety/approvals/{approval_id}", dependencies=[Depends(_require_auth)])
+    async def decide_safety_approval(approval_id: str, body: ApprovalDecisionRequest) -> dict[str, Any]:
+        return await safety_svc.decide_approval(approval_id, **body.model_dump())
+
+    @app.get("/api/v1/safety/audit", dependencies=[Depends(_require_auth)])
+    async def safety_audit(limit: int = Query(default=100, ge=1, le=500), offset: int = Query(default=0, ge=0), q: str = "") -> dict[str, Any]:
+        return await safety_svc.audit(limit=limit, offset=offset, query=q)
+
+    @app.get("/api/v1/safety/mode", dependencies=[Depends(_require_auth)])
+    async def get_safety_mode() -> dict[str, Any]:
+        return await safety_svc.mode()
+
+    @app.put("/api/v1/safety/mode", dependencies=[Depends(_require_auth)])
+    async def set_safety_mode(body: SafetyModeRequest) -> dict[str, Any]:
+        return await safety_svc.mode(body.dry_run)
+
+    @app.post("/api/v1/safety/private-data/reveal", dependencies=[Depends(_require_auth)])
+    async def authorize_private_data_reveal(body: PolicyDecisionRequest) -> dict[str, Any]:
+        result = await safety_svc.check(action="private_data:reveal", payload=body.payload)
+        return {"authorized": result["executed"], "decision": result}
+
+    @app.get("/api/v1/safety/alerts", dependencies=[Depends(_require_auth)])
+    async def safety_alerts(limit: int = Query(default=100, ge=1, le=500)) -> list[dict[str, Any]]:
+        return await safety_svc.alerts(limit=limit)
+
+    @app.post("/api/v1/safety/export", dependencies=[Depends(_require_auth)])
+    async def export_data(body: DataScopeRequest) -> dict[str, Any]:
+        return await safety_svc.export(scope=body.scope)
+
+    @app.post("/api/v1/safety/erase", dependencies=[Depends(_require_auth)])
+    async def erase_data(body: DataScopeRequest) -> dict[str, Any]:
+        return await safety_svc.erase(scope=body.scope, confirmation_token=body.confirmation_token)
 
     @app.get("/api/v1/jobs", tags=["6. M4 Jobs, Realtime & Cache"], summary="List background jobs", dependencies=[Depends(_require_auth)])
     async def list_jobs(status_filter: str | None = Query(default=None, alias="status")) -> list[dict[str, Any]]:

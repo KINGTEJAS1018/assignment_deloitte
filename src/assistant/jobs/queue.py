@@ -19,6 +19,8 @@ from assistant.errors import NotFoundError
 from assistant.jobs.feed import LiveProgressFeed
 from assistant.observability import RunTracker
 from assistant.services.calendar import _advance_date
+from assistant.services.safety import SafetyControlService
+from assistant.errors import AssistantError
 
 JobHandler = Callable[[str, dict[str, Any], Callable[[str, int], Awaitable[bool]]], Awaitable[dict[str, Any]]]
 
@@ -105,6 +107,7 @@ class JobQueueService:
         backoff_seconds: float = 1.0,
         run_after: datetime | None = None,
     ) -> dict[str, Any]:
+        await SafetyControlService(self._sessions).require(action=f"job:{job_type}", payload=payload or {})
         now = utc_now()
         row = BackgroundJobRow(
             id=str(uuid.uuid4()),
@@ -200,6 +203,7 @@ class JobQueueService:
                     handler = self._handlers.get(job_type)
                     if handler is None:
                         raise RuntimeError(f"Unknown job handler: '{job_type}'")
+                    await SafetyControlService(self._sessions).require(action=f"job.execute:{job_type}", payload={"job_id": job_id, **payload})
                     result = await handler(job_id, payload, self._step_progress)
             except Exception as exc:
                 async with self._sessions() as sess:
@@ -208,7 +212,10 @@ class JobQueueService:
                     ).scalar_one()
                     row.last_error = str(exc)
                     row.updated_at = utc_now()
-                    if row.attempts >= max_attempts:
+                    if isinstance(exc, AssistantError) and exc.code in {"access_denied", "approval_required", "dry_run", "conflict"}:
+                        row.status = "blocked"
+                        row.result_json = json.dumps({"code": exc.code, "details": exc.details})
+                    elif row.attempts >= max_attempts:
                         row.status = "dead_letter"
                         self._feed.publish("job", job_id, "dead_letter", detail={"error": str(exc)})
                     else:

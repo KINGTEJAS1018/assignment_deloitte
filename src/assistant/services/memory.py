@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from assistant.db.models import MemoryFactRow, M7RecordRow, utc_now
 from assistant.errors import ConflictError, NotFoundError
+from assistant.safety_context import guarded
 
 class MemoryControlService:
     """User-controlled M7 long-term memory with provenance, deduplication, conflict detection, and deletion."""
@@ -78,6 +79,7 @@ class MemoryControlService:
                 for row in rows if not needle or needle in row.subject.casefold()
                 or needle in row.fact_text.casefold()][:limit]
 
+    @guarded("memory:edit")
     async def edit(self, fact_id: str, *, expected_version: int,
                    subject: str | None = None, fact_text: str | None = None,
                    confidence: float | None = None) -> dict[str, Any]:
@@ -120,6 +122,7 @@ class MemoryControlService:
             await sess.commit()
             return {**self._fact(row), "action": action, "conflicts": conflicts}
 
+    @guarded("memory:create")
     async def remember(self, *, subject: str, fact_text: str, source: str = "user",
                        confidence: float = 0.9, fact_id: str | None = None) -> dict[str, Any]:
         clean_subj = self._clean(subject, "Subject", 250)
@@ -182,6 +185,7 @@ class MemoryControlService:
                 ),
             }
 
+    @guarded("memory:forget")
     async def forget(self, fact_id: str) -> dict[str, Any]:
         """Soft-delete a remembered fact under user control."""
         async with self._sessions() as sess:
