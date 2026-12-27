@@ -1,0 +1,90 @@
+// Lumi Design Tokens — derived from Lumi_UI_Design_Document_v1.0.pdf (Part II · Colour & Surfaces)
+:root {
+  // Brand scale — Teal
+  --teal-50: #effbf9;
+  --teal-100: #d0f4ee;
+  --teal-200: #9de9dd;
+  --teal-300: #5cd9c7;
+  --teal-400: #2cc7b0;
+  --teal-500: #1fb8a6;
+  --teal-600: #12998b;
+  --teal-700: #10766d;
+  --teal-800: #105a55;
+
+  // Semantic roles
+  --primary: var(--teal-400);
+  --primary-hover: var(--teal-500);
+  --primary-ink: #063b35;
+  --primary-soft: #e6f7f4;
+  --primary-text: var(--teal-700);
+  --focus-ring: #2dd4bf;
+
+  // Surfaces & text — Light
+  --bg-base: #f3f6f6;
+  --bg-surface: #ffffff;
+  --bg-sunken: #e9efef;
+  --border: #d5e0e0;
+  --border-strong: #b8c8c8;
+  --text: #102424;
+  --text-2: #475f5f;
+  --text-3: #6e8585;
+
+  // Status colours
+  --ok-bg: #e7f7ef;
+  --ok-border: #a7e3c5;
+  --ok-text: #0f6b43;
+  --warn-bg: #fff5e3;
+  --warn-border: #f3cf86;
+  --warn-text: #8a5600;
+  --err-bg: #fdecef;
+  --err-border: #f1b3be;
+  --err-text: #9d2038;
+  --info-bg: #ebf4ff;
+  --info-border: #b3d2fa;
+  --info-text: #1b4f9c;
+
+  // System font stack — local only (no web fonts)
+  --font-sans: "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  // Layout dimensions (App Shell spec)
+  --rail-width: 216px;
+  --rail-collapsed: 60px;
+  --topbar-height: 54px;
+  --content-pad-y: 18px;
+  --content-pad-x: 22px;
+
+  // Radii & elevation
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+  --shadow-sm: 0 1px 2px rgba(16, 36, 36, 0.05);
+  --shadow-md: 0 6px 20px rgba(16, 36, 36, 0.08);
+}
+
+:root[data-theme="dark"] {
+  --bg-base: #0f1a1a;
+  --bg-surface: #162424;
+  --bg-sunken: #0b1414;
+  --border: #253838;
+  --border-strong: #374f4f;
+  --text: #e6f2f2;
+  --text-2: #a9c0c0;
+  --text-3: #7f9a9a;
+  --primary-soft: rgba(44, 199, 176, 0.16);
+  --primary-text: #6de2d2;
+
+  --ok-bg: rgba(34, 197, 94, 0.14);
+  --ok-border: rgba(34, 197, 94, 0.36);
+  --ok-text: #86efac;
+  --warn-bg: rgba(245, 158, 11, 0.15);
+  --warn-border: rgba(245, 158, 11, 0.38);
+  --warn-text: #fcd34d;
+  --err-bg: rgba(244, 63, 94, 0.15);
+  --err-border: rgba(244, 63, 94, 0.38);
+  --err-text: #fda4af;
+  --info-bg: rgba(59, 130, 246, 0.15);
+  --info-border: rgba(59, 130, 246, 0.38);
+  --info-text: #93c5fd;
+}

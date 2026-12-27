@@ -1351,8 +1351,8 @@ def create_app(
     async def preview_crash_report() -> dict[str, Any]:
         return await monitoring_svc.crash_report_preview()
 
-    # Optional single-build SPA serving once the React frontend is built into frontend/dist
-    dist_dir = Path("frontend") / "dist"
+    # Optional single-build SPA serving once the React frontend is built into ../frontend/dist
+    dist_dir = Path(__file__).resolve().parents[4] / "frontend" / "dist"
     if dist_dir.is_dir() and (dist_dir / "index.html").is_file():
         assets_dir = dist_dir / "assets"
         if assets_dir.is_dir():

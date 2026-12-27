@@ -1,0 +1,23 @@
+.input {
+  width: 100%;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  padding: 8px 11px;
+  font-size: 13.5px;
+
+  &:disabled {
+    background: var(--bg-sunken);
+    color: var(--text-2);
+  }
+}
+
+.error {
+  border-color: var(--err-border);
+  background: var(--err-bg);
+}
+
+.warn {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+}

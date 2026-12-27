@@ -1,0 +1,35 @@
+.col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.card {
+  padding: 14px 16px;
+
+  h2 {
+    margin: 0 0 8px;
+    font-size: 13.5px;
+    font-weight: 700;
+  }
+
+  p {
+    margin: 0 0 10px;
+    font-size: 12.5px;
+    color: var(--text-2);
+  }
+}
+
+.themeGroup {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.precedence {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  line-height: 1.7;
+}
