@@ -728,6 +728,35 @@ class AssistantRepository:
             await sess.commit()
             return snap
 
+    @guarded("task:restore")
+    async def restore_task(self, task_id: str, *, changed_by: str = "system") -> dict[str, Any]:
+        async with self._sessions() as sess:
+            row = (await sess.execute(select(TaskRow).where(TaskRow.id == task_id))).scalar_one_or_none()
+            if row is None:
+                raise NotFoundError("task", task_id)
+            row.deleted_at = None
+            row.updated_at = utc_now()
+            row.version += 1
+            snap = self._task_dict(row)
+            await self._sync_fts(
+                sess,
+                entity_type="task",
+                entity_id=row.id,
+                title=row.title,
+                body=f"{row.description} {row.status} {row.title}",
+            )
+            await self._add_history(
+                sess,
+                entity_type="task",
+                entity_id=row.id,
+                version=row.version,
+                operation="restore",
+                snapshot=snap,
+                changed_by=changed_by,
+            )
+            await sess.commit()
+            return snap
+
     @guarded("task:erase")
     async def hard_delete_task(self, task_id: str) -> None:
         async with self._sessions() as sess:

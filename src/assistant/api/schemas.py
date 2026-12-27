@@ -560,3 +560,20 @@ class WorkflowTriggerFireRequest(BaseModel):
     trigger_type: str = Field(pattern="^(schedule|file_change|inbox_item|calendar_event|workflow_completed)$")
     payload: dict[str, Any] = Field(default_factory=dict)
     dry_run: bool = False
+
+
+# M3 natural-language date parse & M10 monitoring schemas
+class DateParseRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=200)
+    timezone: str = Field(default="UTC", min_length=1, max_length=100)
+
+
+class QualityEvalCreateRequest(BaseModel):
+    request_type: str = Field(min_length=1, max_length=128)
+    prompt_version: str = Field(min_length=1, max_length=64)
+    score: float = Field(ge=0.0, le=1.0)
+    notes: str = Field(default="", max_length=500)
+
+
+class CrashReportSettingsRequest(BaseModel):
+    enabled: bool

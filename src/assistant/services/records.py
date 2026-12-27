@@ -81,6 +81,12 @@ class TaskService:
             await self._hooks.emit("task.deleted", {"id": deleted["id"]})
         return deleted
 
+    async def restore(self, task_id: str, *, changed_by: str = "service") -> dict[str, Any]:
+        restored = await self._repo.restore_task(task_id, changed_by=changed_by)
+        if self._hooks:
+            await self._hooks.emit("task.restored", {"id": restored["id"]})
+        return restored
+
 
 class NoteService:
     """Business rules, history, restore, and search for notes."""

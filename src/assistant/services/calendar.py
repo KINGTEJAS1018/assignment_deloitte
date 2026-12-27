@@ -317,3 +317,80 @@ class CalendarService:
             if os_utc < e_utc and oe_utc > s_utc:
                 clashes.append(f"{occ['event_id']}:{occ['title']}")
         return clashes
+
+
+_WEEKDAYS = {
+    "monday": 0, "mon": 0,
+    "tuesday": 1, "tue": 1,
+    "wednesday": 2, "wed": 2,
+    "thursday": 3, "thu": 3,
+    "friday": 4, "fri": 4,
+    "saturday": 5, "sat": 5,
+    "sunday": 6, "sun": 6,
+}
+
+
+def parse_natural_date(text: str, *, timezone_name: str = "UTC", now: datetime | None = None) -> dict[str, Any]:
+    """Parse common natural-language date/time phrases into a timezone-aware ISO timestamp."""
+    import re
+
+    tz = _tz(timezone_name)
+    ref = (now or datetime.now(timezone.utc)).astimezone(tz)
+    raw = text.strip()
+    low = raw.casefold()
+
+    # Direct ISO 8601 fallback
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        dt = dt.replace(tzinfo=tz) if dt.tzinfo is None else dt.astimezone(tz)
+        return {"input": raw, "parsed_at": dt.isoformat(), "timezone": timezone_name, "interpretation": dt.strftime("%A, %Y-%m-%d %H:%M %Z")}
+    except ValueError:
+        pass
+
+    hour, minute = 9, 0
+    time_match = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", low)
+    if time_match:
+        hour = int(time_match.group(1))
+        minute = int(time_match.group(2) or 0)
+        ampm = time_match.group(3)
+        if ampm == "pm" and hour != 12:
+            hour += 12
+        elif ampm == "am" and hour == 12:
+            hour = 0
+    else:
+        t24 = re.search(r"\b(\d{1,2}):(\d{2})\b", low)
+        if t24:
+            hour, minute = int(t24.group(1)), int(t24.group(2))
+
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError("Invalid time in date phrase.")
+
+    in_match = re.search(r"\bin\s+(\d+)\s+(hour|hours|day|days|week|weeks)\b", low)
+    if in_match:
+        amount = int(in_match.group(1))
+        unit = in_match.group(2)
+        if unit.startswith("hour"):
+            dt = ref + timedelta(hours=amount)
+        elif unit.startswith("day"):
+            dt = (ref + timedelta(days=amount)).replace(hour=hour, minute=minute, second=0, microsecond=0)
+        else:
+            dt = (ref + timedelta(weeks=amount)).replace(hour=hour, minute=minute, second=0, microsecond=0)
+        return {"input": raw, "parsed_at": dt.isoformat(), "timezone": timezone_name, "interpretation": dt.strftime("%A, %Y-%m-%d %H:%M %Z")}
+
+    if "today" in low:
+        dt = ref.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        return {"input": raw, "parsed_at": dt.isoformat(), "timezone": timezone_name, "interpretation": dt.strftime("%A, %Y-%m-%d %H:%M %Z")}
+
+    if "tomorrow" in low:
+        dt = (ref + timedelta(days=1)).replace(hour=hour, minute=minute, second=0, microsecond=0)
+        return {"input": raw, "parsed_at": dt.isoformat(), "timezone": timezone_name, "interpretation": dt.strftime("%A, %Y-%m-%d %H:%M %Z")}
+
+    for name, idx in _WEEKDAYS.items():
+        if re.search(rf"\b{name}\b", low):
+            delta = (idx - ref.weekday()) % 7
+            if delta == 0 or "next " in low:
+                delta = delta or 7
+            dt = (ref + timedelta(days=delta)).replace(hour=hour, minute=minute, second=0, microsecond=0)
+            return {"input": raw, "parsed_at": dt.isoformat(), "timezone": timezone_name, "interpretation": dt.strftime("%A, %Y-%m-%d %H:%M %Z")}
+
+    raise ValueError(f"Could not parse date phrase '{raw}'. Try 'tomorrow 5pm', 'next Friday 3pm', 'in 2 days', or ISO format.")

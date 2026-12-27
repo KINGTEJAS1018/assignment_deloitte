@@ -16,8 +16,9 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, Query, Request, WebSocket, WebSocketDisconnect, status
-from fastapi.responses import JSONResponse, StreamingResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.staticfiles import StaticFiles
 
 from assistant.api.schemas import (
     AssistantChatRequest,
@@ -52,6 +53,7 @@ from assistant.api.schemas import (
     CustomAssistantCreate, CustomAssistantUpdate, PluginCreate, PluginUpdate,
     WorkflowCreateRequest, WorkflowUpdateRequest, WorkflowRunRequest,
     WorkflowTriggerCreate, WorkflowTriggerFireRequest,
+    DateParseRequest, QualityEvalCreateRequest, CrashReportSettingsRequest,
 )
 from assistant.config import Settings, SettingsManager
 from assistant.db.migrations import current_revision
@@ -76,7 +78,9 @@ from assistant.services import (
     TaskService,
     WorkspaceBoundary,
 )
+from assistant.services.calendar import parse_natural_date
 from assistant.services.safety import SafetyControlService
+from assistant.services.monitoring import MonitoringService
 from assistant.safety_context import approval_id as safety_approval
 from assistant.workflows import MeetingAnalyzerService, MemoryControlService
 from assistant.workflows.drafts import DraftService
@@ -119,6 +123,7 @@ _OPENAPI_TAGS = [
     {"name": "9. M6 & M7 Prototype", "description": "Minimal RAG Q&A, durable LangGraph meeting workflow & user-controlled long-term memory."},
     {"name": "10. M8 Safety & Control", "description": "Rules CRUD & pre-check, approvals, dry-run mode, audit verify, redactions, alerts, export & erase."},
     {"name": "11. M9 Routing & Workflows", "description": "Single-entry router, feedback, custom assistants, plugins/tools, workflow builder, versions, simulate & triggers."},
+    {"name": "12. M10 Monitoring & Quality", "description": "Privacy-safe run lookup, cost forecast & budget simulator, prompt quality comparisons & opt-in crash reports."},
 ]
 
 
@@ -192,6 +197,11 @@ def create_app(
     safety_svc = SafetyControlService(repo._sessions)
     routing_svc = RoutingService(repo._sessions)
     builder_svc = WorkflowBuilderService(repo._sessions, task_service=task_svc, note_service=note_svc)
+    monitoring_svc = MonitoringService(
+        repo._sessions,
+        run_tracker=run_tracker,
+        alembic_revision=current_revision(db_path) if db_path else None,
+    )
     assistant_streams: dict[str, dict[str, Any]] = {}
 
     def _stream_event(stream_id: str, cursor: int, event: str, data: dict[str, Any]) -> str:
@@ -441,6 +451,10 @@ def create_app(
     async def delete_task(task_id: str) -> dict[str, Any]:
         return await task_svc.delete(task_id, changed_by="api")
 
+    @app.post("/api/v1/tasks/{task_id}/restore", tags=["2. Tasks"], summary="Restore a deleted task", dependencies=[Depends(_require_auth)])
+    async def restore_task(task_id: str) -> dict[str, Any]:
+        return await task_svc.restore(task_id, changed_by="api")
+
     # ------------------------------------------------------------------
     # 3. Notes & Search
     # ------------------------------------------------------------------
@@ -544,6 +558,10 @@ def create_app(
         end: datetime | None = Query(default=None),
     ) -> list[dict[str, Any]]:
         return await cal_svc.list_occurrences(range_start=start, range_end=end)
+
+    @app.post("/api/v1/calendar/parse-date", tags=["4. Calendar"], summary="Parse natural-language date/time before saving", dependencies=[Depends(_require_auth)])
+    async def parse_date_phrase(body: DateParseRequest) -> dict[str, Any]:
+        return parse_natural_date(body.text, timezone_name=body.timezone)
 
     @app.patch("/api/v1/events/{event_id}", tags=["4. Calendar"], summary="Update event (version & clash hints)", dependencies=[Depends(_require_auth)])
     async def update_event(event_id: str, body: EventUpdate) -> dict[str, Any]:
@@ -1285,5 +1303,68 @@ def create_app(
     @app.post("/api/v1/workflows/{workflow_id}/triggers", tags=["11. M9 Routing & Workflows"], summary="Add a trigger to a workflow", dependencies=[Depends(_require_auth)], status_code=status.HTTP_201_CREATED)
     async def create_workflow_trigger(workflow_id: str, body: WorkflowTriggerCreate) -> dict[str, Any]:
         return await builder_svc.add_trigger(workflow_id, **body.model_dump())
+
+    # ------------------------------------------------------------------
+    # 12. M10 Monitoring, Quality & Shipping
+    # ------------------------------------------------------------------
+    @app.get("/api/v1/monitoring/runs", tags=["12. M10 Monitoring & Quality"], summary="List recent runs (no private data)", dependencies=[Depends(_require_auth)])
+    async def list_monitoring_runs(limit: int = Query(default=50, ge=1, le=200)) -> list[dict[str, Any]]:
+        return await monitoring_svc.list_runs(limit=limit)
+
+    @app.get("/api/v1/monitoring/runs/{run_id}", tags=["12. M10 Monitoring & Quality"], summary="Look up run by ID without private data", dependencies=[Depends(_require_auth)])
+    async def lookup_monitoring_run(run_id: str) -> dict[str, Any]:
+        return await monitoring_svc.lookup_run(run_id)
+
+    @app.get("/api/v1/monitoring/usage/report", tags=["12. M10 Monitoring & Quality"], summary="Usage & cost report with honest 30-day forecast", dependencies=[Depends(_require_auth)])
+    async def monitoring_usage_report(days: int = Query(default=30, ge=1, le=365)) -> dict[str, Any]:
+        return await monitoring_svc.usage_report(days=days)
+
+    @app.get("/api/v1/monitoring/usage/budget-simulation", tags=["12. M10 Monitoring & Quality"], summary="Simulate 'what if my budget is X'", dependencies=[Depends(_require_auth)])
+    async def monitoring_budget_sim(budget_usd: float = Query(ge=0.0), days: int = Query(default=30, ge=1, le=365)) -> dict[str, Any]:
+        return await monitoring_svc.budget_simulation(budget_usd=budget_usd, days=days)
+
+    @app.post("/api/v1/monitoring/quality/results", tags=["12. M10 Monitoring & Quality"], summary="Record an evaluation score for a request type & prompt version", dependencies=[Depends(_require_auth)], status_code=status.HTTP_201_CREATED)
+    async def record_quality_result(body: QualityEvalCreateRequest) -> dict[str, Any]:
+        return await monitoring_svc.record_quality_result(**body.model_dump())
+
+    @app.get("/api/v1/monitoring/quality/summary", tags=["12. M10 Monitoring & Quality"], summary="Quality scores grouped by request type & prompt version", dependencies=[Depends(_require_auth)])
+    async def quality_summary() -> list[dict[str, Any]]:
+        return await monitoring_svc.quality_summary()
+
+    @app.get("/api/v1/monitoring/quality/compare", tags=["12. M10 Monitoring & Quality"], summary="Compare two prompt versions (real vs noise)", dependencies=[Depends(_require_auth)])
+    async def compare_prompts(
+        request_type: str = Query(min_length=1),
+        left: str = Query(min_length=1),
+        right: str = Query(min_length=1),
+    ) -> dict[str, Any]:
+        return await monitoring_svc.compare_prompts(request_type=request_type, left_version=left, right_version=right)
+
+    @app.get("/api/v1/monitoring/crash-reports/settings", tags=["12. M10 Monitoring & Quality"], summary="Get opt-in crash report setting (off by default)", dependencies=[Depends(_require_auth)])
+    async def get_crash_report_settings() -> dict[str, Any]:
+        return await monitoring_svc.crash_report_settings()
+
+    @app.put("/api/v1/monitoring/crash-reports/settings", tags=["12. M10 Monitoring & Quality"], summary="Enable or disable opt-in crash reports", dependencies=[Depends(_require_auth)])
+    async def set_crash_report_settings(body: CrashReportSettingsRequest) -> dict[str, Any]:
+        return await monitoring_svc.crash_report_settings(enabled=body.enabled)
+
+    @app.get("/api/v1/monitoring/crash-reports/preview", tags=["12. M10 Monitoring & Quality"], summary="Preview exactly what a crash report would send", dependencies=[Depends(_require_auth)])
+    async def preview_crash_report() -> dict[str, Any]:
+        return await monitoring_svc.crash_report_preview()
+
+    # Optional single-build SPA serving once the React frontend is built into frontend/dist
+    dist_dir = Path("frontend") / "dist"
+    if dist_dir.is_dir() and (dist_dir / "index.html").is_file():
+        assets_dir = dist_dir / "assets"
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        async def serve_spa(full_path: str) -> Response:
+            if full_path.startswith("api/") or full_path in {"docs", "redoc", "openapi.json"}:
+                return _error_json(status.HTTP_404_NOT_FOUND, "not_found", "Endpoint not found.")
+            candidate = (dist_dir / full_path).resolve()
+            if full_path and candidate.is_file() and candidate.is_relative_to(dist_dir.resolve()):
+                return FileResponse(str(candidate))
+            return FileResponse(str(dist_dir / "index.html"))
 
     return app

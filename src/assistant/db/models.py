@@ -482,3 +482,15 @@ class WorkflowBuilderRunRow(Base):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class QualityEvalResultRow(Base):
+    __tablename__ = "quality_eval_results"
+    __table_args__ = (Index("ix_quality_eval_group", "request_type", "prompt_version"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    request_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    prompt_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    score: Mapped[float] = mapped_column(Float, nullable=False)
+    notes: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
