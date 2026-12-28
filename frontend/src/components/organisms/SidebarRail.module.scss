@@ -61,6 +61,21 @@
   flex-shrink: 0;
 }
 
+.countBadge {
+  margin-left: auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--err-text);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .footer {
   margin-top: auto;
   padding: 10px 8px 0;
@@ -77,6 +92,7 @@
 @media (max-width: 1023px) {
   .brandText,
   .label,
+  .countBadge,
   .footer {
     display: none;
   }

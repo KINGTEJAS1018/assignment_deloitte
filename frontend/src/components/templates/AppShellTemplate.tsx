@@ -1,6 +1,11 @@
 import type { ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { useGetSafetyModeQuery, useGetUsageSummaryQuery } from '../../api/lumiApi';
+import {
+  useGetSafetyModeQuery,
+  useGetUsageSummaryQuery,
+  useListApprovalsQuery,
+  useListJobsQuery,
+} from '../../api/lumiApi';
 import { useAppDispatch, useAppSelector } from '../../store';
 import { setBanners } from '../../store/connectionSlice';
 import { BannerSlot, SidebarRail, TopBar, type ActiveBanner } from '../organisms';
@@ -33,6 +38,14 @@ export function AppShellTemplate({ children }: { children: ReactNode }) {
   const conn = useAppSelector((s) => s.connection);
   const { data: usage } = useGetUsageSummaryQuery(undefined, { skip: !conn.token });
   const { data: safetyMode } = useGetSafetyModeQuery(undefined, { skip: !conn.token });
+  const { data: jobs = [] } = useListJobsQuery(undefined, { skip: !conn.token });
+  const { data: pendingApprovals = [] } = useListApprovalsQuery('pending', { skip: !conn.token });
+
+  const activeJobCount = jobs.filter((j) => j.status === 'running' || j.status === 'pending' || j.status === 'waiting').length;
+  const navBadges: Record<string, number> = {
+    '/jobs': activeJobCount,
+    '/approvals': pendingApprovals.length,
+  };
 
   const dryRunOn = conn.dryRunActive || safetyMode?.dry_run === true;
 
@@ -82,7 +95,7 @@ export function AppShellTemplate({ children }: { children: ReactNode }) {
 
   return (
     <div className={styles.shell}>
-      <SidebarRail />
+      <SidebarRail badges={navBadges} />
       <div className={styles.main}>
         <TopBar
           title={TITLES[location.pathname] ?? 'Lumi'}

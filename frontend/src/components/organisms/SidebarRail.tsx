@@ -36,7 +36,7 @@ const NAV_GROUPS: NavEntry[][] = [
   ],
 ];
 
-export function SidebarRail() {
+export function SidebarRail({ badges = {} }: { badges?: Record<string, number> }) {
   return (
     <aside className={styles.rail} aria-label="Primary navigation">
       <div className={styles.brand}>
@@ -47,18 +47,26 @@ export function SidebarRail() {
       <nav>
         {NAV_GROUPS.map((group, gi) => (
           <div className={styles.group} key={gi}>
-            {group.map((item) => (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                className={({ isActive }) => `${styles.item} ${isActive ? styles.active : ''}`}
-              >
-                <span className={styles.icon} aria-hidden="true">
-                  {item.icon}
-                </span>
-                <span className={styles.label}>{item.label}</span>
-              </NavLink>
-            ))}
+            {group.map((item) => {
+              const count = badges[item.to] ?? 0;
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  className={({ isActive }) => `${styles.item} ${isActive ? styles.active : ''}`}
+                >
+                  <span className={styles.icon} aria-hidden="true">
+                    {item.icon}
+                  </span>
+                  <span className={styles.label}>{item.label}</span>
+                  {count > 0 && (
+                    <span className={styles.countBadge} aria-label={`${count} pending`}>
+                      {count}
+                    </span>
+                  )}
+                </NavLink>
+              );
+            })}
           </div>
         ))}
       </nav>
