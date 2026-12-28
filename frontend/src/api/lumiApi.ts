@@ -4,7 +4,9 @@ import type {
   AuditRecordItem,
   AuditVerifyResponse,
   BriefingResponse,
+  BudgetSimulationResponse,
   CalendarOccurrence,
+  CustomAssistantRecord,
   DraftArtifactRecord,
   FriendlyApiError,
   HealthResponse,
@@ -18,22 +20,33 @@ import type {
   MeetingTrendsResponse,
   MemoryFactRecord,
   MergeResponse,
+  MonitoringRunDetail,
   NoteRecord,
   PagedResponse,
   ParsedDateResponse,
+  PluginRecord,
+  PromptComparisonResponse,
+  QualitySummaryItem,
   RagAskResponse,
   RagIndexResponse,
   RagQualityCase,
   RagQualityRun,
   RecurrenceRule,
   RedactionItem,
+  RouteDispatchResponse,
   SafetyRuleRecord,
   ScheduleRecord,
   SystemInfoResponse,
   SystemSettingsResponse,
   TaskRecord,
   UploadSession,
+  UsageReportResponse,
   UsageSummaryResponse,
+  WorkflowBuilderRunRecord,
+  WorkflowDefinition,
+  WorkflowRecord,
+  WorkflowTriggerRecord,
+  WorkflowVersionRecord,
   WorkspaceFileEntry,
 } from './types';
 import { assertSameBackendOrigin } from './urlGuard';
@@ -203,7 +216,7 @@ const lumiBaseQuery: BaseQueryFn<LumiQueryArgs, unknown, FriendlyApiError> = asy
 export const lumiApi = createApi({
   reducerPath: 'lumiApi',
   baseQuery: lumiBaseQuery,
-  tagTypes: ['Settings', 'SystemInfo', 'Usage', 'Tasks', 'Notes', 'NoteHistory', 'Events', 'Workspaces', 'Files', 'Jobs', 'Schedules', 'Briefing', 'Models', 'RagQuality', 'Meetings', 'Drafts', 'Memory', 'SafetyRules', 'Approvals', 'Audit', 'Redactions'],
+  tagTypes: ['Settings', 'SystemInfo', 'Usage', 'Tasks', 'Notes', 'NoteHistory', 'Events', 'Workspaces', 'Files', 'Jobs', 'Schedules', 'Briefing', 'Models', 'RagQuality', 'Meetings', 'Drafts', 'Memory', 'SafetyRules', 'Approvals', 'Audit', 'Redactions', 'CustomAssistants', 'Plugins', 'Workflows', 'Monitoring'],
   endpoints: (builder) => ({
     getHealth: builder.query<HealthResponse, void>({
       query: () => ({ url: '/api/v1/health', skipAuth: true }),
@@ -674,6 +687,121 @@ export const lumiApi = createApi({
       query: (body) => ({ url: '/api/v1/safety/erase', method: 'POST', body }),
       invalidatesTags: ['Audit', 'Tasks', 'Notes', 'Memory'],
     }),
+
+    // M9: Router, Custom Assistants, Plug-ins & Workflow Builder
+    dispatchRouter: builder.mutation<RouteDispatchResponse, { message: string }>({
+      query: (body) => ({ url: '/api/v1/router/dispatch', method: 'POST', body }),
+    }),
+    submitRouterFeedback: builder.mutation<Record<string, unknown>, { message: string; predicted_assistants: string[]; corrected_assistant: string; note?: string }>({
+      query: (body) => ({ url: '/api/v1/router/feedback', method: 'POST', body }),
+    }),
+    listCustomAssistants: builder.query<CustomAssistantRecord[], void>({
+      query: () => ({ url: '/api/v1/assistants/custom' }),
+      providesTags: ['CustomAssistants'],
+    }),
+    createCustomAssistant: builder.mutation<CustomAssistantRecord, { name: string; description: string; system_prompt: string; routing_keywords: string[]; permissions: string[] }>({
+      query: (body) => ({ url: '/api/v1/assistants/custom', method: 'POST', body }),
+      invalidatesTags: ['CustomAssistants'],
+    }),
+    toggleCustomAssistant: builder.mutation<CustomAssistantRecord, { id: string; is_active: boolean }>({
+      query: ({ id, is_active }) => ({ url: `/api/v1/assistants/custom/${id}`, method: 'PATCH', body: { is_active } }),
+      invalidatesTags: ['CustomAssistants'],
+    }),
+    listPlugins: builder.query<PluginRecord[], void>({
+      query: () => ({ url: '/api/v1/plugins' }),
+      providesTags: ['Plugins'],
+    }),
+    createPlugin: builder.mutation<PluginRecord, { name: string; description: string; kind: string; permissions: string[] }>({
+      query: (body) => ({ url: '/api/v1/plugins', method: 'POST', body }),
+      invalidatesTags: ['Plugins'],
+    }),
+    togglePlugin: builder.mutation<PluginRecord, { id: string; is_enabled: boolean }>({
+      query: ({ id, is_enabled }) => ({ url: `/api/v1/plugins/${id}`, method: 'PATCH', body: { is_enabled } }),
+      invalidatesTags: ['Plugins'],
+    }),
+    listWorkflows: builder.query<WorkflowRecord[], void>({
+      query: () => ({ url: '/api/v1/workflows' }),
+      providesTags: ['Workflows'],
+    }),
+    createWorkflow: builder.mutation<WorkflowRecord, { name: string; description?: string; definition: WorkflowDefinition }>({
+      query: (body) => ({ url: '/api/v1/workflows', method: 'POST', body }),
+      invalidatesTags: ['Workflows'],
+    }),
+    updateWorkflow: builder.mutation<WorkflowRecord, { id: string; definition: WorkflowDefinition; summary: string }>({
+      query: ({ id, ...body }) => ({ url: `/api/v1/workflows/${id}`, method: 'PUT', body }),
+      invalidatesTags: ['Workflows'],
+    }),
+    validateWorkflow: builder.mutation<{ valid: boolean; errors: Array<{ step_id: string; message: string }> }, { id: string; definition: WorkflowDefinition }>({
+      query: ({ id, definition }) => ({ url: `/api/v1/workflows/${id}/validate`, method: 'POST', body: definition }),
+    }),
+    listWorkflowVersions: builder.query<WorkflowVersionRecord[], string>({
+      query: (id) => ({ url: `/api/v1/workflows/${id}/versions` }),
+      providesTags: ['Workflows'],
+    }),
+    compareWorkflowVersions: builder.query<Record<string, unknown>, { id: string; left: number; right: number }>({
+      query: ({ id, left, right }) => ({ url: `/api/v1/workflows/${id}/versions/compare?left=${left}&right=${right}` }),
+    }),
+    restoreWorkflowVersion: builder.mutation<WorkflowRecord, { id: string; version: number }>({
+      query: ({ id, version }) => ({ url: `/api/v1/workflows/${id}/versions/${version}/restore`, method: 'POST' }),
+      invalidatesTags: ['Workflows'],
+    }),
+    simulateWorkflow: builder.mutation<WorkflowBuilderRunRecord, string>({
+      query: (id) => ({ url: `/api/v1/workflows/${id}/simulate`, method: 'POST', body: { input: {} } }),
+      invalidatesTags: ['Workflows'],
+    }),
+    runWorkflow: builder.mutation<WorkflowBuilderRunRecord, string>({
+      query: (id) => ({ url: `/api/v1/workflows/${id}/run`, method: 'POST', body: { input: {} } }),
+      invalidatesTags: ['Workflows', 'Tasks', 'Notes'],
+    }),
+    listWorkflowRuns: builder.query<WorkflowBuilderRunRecord[], string>({
+      query: (id) => ({ url: `/api/v1/workflows/${id}/runs` }),
+      providesTags: ['Workflows'],
+    }),
+    listWorkflowTriggers: builder.query<WorkflowTriggerRecord[], string>({
+      query: (id) => ({ url: `/api/v1/workflows/${id}/triggers` }),
+      providesTags: ['Workflows'],
+    }),
+    createWorkflowTrigger: builder.mutation<WorkflowTriggerRecord, { id: string; trigger_type: string; config?: Record<string, unknown> }>({
+      query: ({ id, ...body }) => ({ url: `/api/v1/workflows/${id}/triggers`, method: 'POST', body }),
+      invalidatesTags: ['Workflows'],
+    }),
+
+    // M10: Monitoring, Forecast, Quality & Crash Reports
+    lookupMonitoringRun: builder.query<MonitoringRunDetail, string>({
+      query: (runId) => ({ url: `/api/v1/monitoring/runs/${encodeURIComponent(runId)}` }),
+    }),
+    getUsageReport: builder.query<UsageReportResponse, number | undefined>({
+      query: (days = 30) => ({ url: `/api/v1/monitoring/usage/report?days=${days}` }),
+      providesTags: ['Monitoring'],
+    }),
+    simulateBudget: builder.query<BudgetSimulationResponse, { budget_usd: number; days?: number }>({
+      query: ({ budget_usd, days = 30 }) => ({ url: `/api/v1/monitoring/usage/budget-simulation?budget_usd=${budget_usd}&days=${days}` }),
+    }),
+    getQualitySummary: builder.query<QualitySummaryItem[], void>({
+      query: () => ({ url: '/api/v1/monitoring/quality/summary' }),
+      providesTags: ['Monitoring'],
+    }),
+    recordQualityResult: builder.mutation<Record<string, unknown>, { request_type: string; prompt_version: string; score: number }>({
+      query: (body) => ({ url: '/api/v1/monitoring/quality/results', method: 'POST', body }),
+      invalidatesTags: ['Monitoring'],
+    }),
+    comparePrompts: builder.query<PromptComparisonResponse, { request_type: string; left: string; right: string }>({
+      query: ({ request_type, left, right }) => ({
+        url: `/api/v1/monitoring/quality/compare?request_type=${encodeURIComponent(request_type)}&left=${encodeURIComponent(left)}&right=${encodeURIComponent(right)}`,
+      }),
+    }),
+    getCrashReportSettings: builder.query<{ enabled: boolean; default: boolean }, void>({
+      query: () => ({ url: '/api/v1/monitoring/crash-reports/settings' }),
+      providesTags: ['Monitoring'],
+    }),
+    setCrashReportSettings: builder.mutation<{ enabled: boolean; default: boolean }, boolean>({
+      query: (enabled) => ({ url: '/api/v1/monitoring/crash-reports/settings', method: 'PUT', body: { enabled } }),
+      invalidatesTags: ['Monitoring'],
+    }),
+    getCrashReportPreview: builder.query<Record<string, unknown>, void>({
+      query: () => ({ url: '/api/v1/monitoring/crash-reports/preview' }),
+      providesTags: ['Monitoring'],
+    }),
   }),
 });
 
@@ -753,4 +881,33 @@ export const {
   useRevealRedactionMutation,
   useExportDataMutation,
   useEraseDataMutation,
+  useDispatchRouterMutation,
+  useSubmitRouterFeedbackMutation,
+  useListCustomAssistantsQuery,
+  useCreateCustomAssistantMutation,
+  useToggleCustomAssistantMutation,
+  useListPluginsQuery,
+  useCreatePluginMutation,
+  useTogglePluginMutation,
+  useListWorkflowsQuery,
+  useCreateWorkflowMutation,
+  useUpdateWorkflowMutation,
+  useValidateWorkflowMutation,
+  useListWorkflowVersionsQuery,
+  useLazyCompareWorkflowVersionsQuery,
+  useRestoreWorkflowVersionMutation,
+  useSimulateWorkflowMutation,
+  useRunWorkflowMutation,
+  useListWorkflowRunsQuery,
+  useListWorkflowTriggersQuery,
+  useCreateWorkflowTriggerMutation,
+  useLazyLookupMonitoringRunQuery,
+  useGetUsageReportQuery,
+  useSimulateBudgetQuery,
+  useGetQualitySummaryQuery,
+  useRecordQualityResultMutation,
+  useLazyComparePromptsQuery,
+  useGetCrashReportSettingsQuery,
+  useSetCrashReportSettingsMutation,
+  useGetCrashReportPreviewQuery,
 } = lumiApi;

@@ -424,3 +424,163 @@ export interface RedactionItem {
   created_at?: string;
 }
 
+// ------------------------------------------------------------------
+// M9: Single-Entry Router, Custom Assistants, Plug-ins & Workflows
+// ------------------------------------------------------------------
+export interface RouteDispatchResponse {
+  message: string;
+  none_fits: boolean;
+  handled_by: string[];
+  reason: string;
+  candidates: Array<{
+    assistant: string;
+    kind: string;
+    score: number;
+    reason: string;
+    permissions: string[];
+  }>;
+}
+
+export interface CustomAssistantRecord {
+  id: string;
+  name: string;
+  description: string;
+  system_prompt: string;
+  routing_keywords: string[];
+  permissions: string[];
+  model_id: string | null;
+  is_active: boolean;
+}
+
+export interface PluginRecord {
+  id: string;
+  name: string;
+  description: string;
+  kind: string;
+  endpoint: string;
+  permissions: string[];
+  is_enabled: boolean;
+}
+
+export interface WorkflowStepDef {
+  id: string;
+  type: 'action' | 'condition' | 'loop' | 'subworkflow' | 'approval' | 'variable';
+  label?: string;
+  config: Record<string, unknown>;
+}
+
+export interface WorkflowEdgeDef {
+  from: string;
+  to: string;
+  condition?: string;
+}
+
+export interface WorkflowDefinition {
+  variables?: Record<string, unknown>;
+  steps: WorkflowStepDef[];
+  edges: WorkflowEdgeDef[];
+}
+
+export interface WorkflowRecord {
+  id: string;
+  name: string;
+  description: string;
+  version: number;
+  definition: WorkflowDefinition;
+  is_active: boolean;
+}
+
+export interface WorkflowVersionRecord {
+  id: string;
+  workflow_id: string;
+  version: number;
+  summary: string;
+  definition: WorkflowDefinition;
+  created_at?: string;
+}
+
+export interface WorkflowTriggerRecord {
+  id: string;
+  workflow_id: string;
+  trigger_type: 'schedule' | 'file_change' | 'inbox_item' | 'calendar_event' | 'workflow_completed';
+  config: Record<string, unknown>;
+  is_active: boolean;
+}
+
+export interface WorkflowBuilderRunRecord {
+  id: string;
+  workflow_id: string;
+  workflow_version: number;
+  status: string;
+  dry_run: boolean;
+  trigger_source: string;
+  steps: Array<Record<string, unknown>>;
+  compensated_steps: Array<Record<string, unknown>>;
+  error_message?: string | null;
+  started_at?: string;
+}
+
+// ------------------------------------------------------------------
+// M10: Monitoring, Cost Forecast, Quality & Opt-in Crash Reports
+// ------------------------------------------------------------------
+export interface MonitoringRunDetail {
+  run_id: string;
+  private_data_included: boolean;
+  status: string;
+  duration_ms: number | null;
+  assistants: string[];
+  models: string[];
+  attempts: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_cost_usd: number;
+  steps: Array<Record<string, unknown>>;
+}
+
+export interface UsageReportResponse {
+  window_days: number;
+  active_days: number;
+  totals: { requests: number; input_tokens: number; output_tokens: number; cost_usd: number };
+  daily_series: Array<{ date: string; requests: number; cost_usd: number }>;
+  forecast: {
+    horizon_days: number;
+    avg_daily_cost_usd: number;
+    projected_cost_usd: number;
+    confidence: string;
+    limitations: string;
+  };
+}
+
+export interface BudgetSimulationResponse {
+  budget_usd: number;
+  projected_30d_cost_usd: number;
+  surplus_or_deficit_usd: number;
+  status: 'within_budget' | 'over_budget';
+  daily_allowance_usd: number;
+  estimated_days_until_exhausted: number | null;
+  recommended_cheaper_model: { id: string } | null;
+  confidence: string;
+  note: string;
+}
+
+export interface QualitySummaryItem {
+  request_type: string;
+  prompt_version: string;
+  count: number;
+  mean_score: number;
+  std_dev: number;
+}
+
+export interface PromptComparisonResponse {
+  request_type: string;
+  left_version: string;
+  right_version: string;
+  left_mean?: number;
+  right_mean?: number;
+  diff?: number;
+  t_stat?: number | null;
+  verdict: string;
+  is_real_difference: boolean;
+  explanation: string;
+}
+

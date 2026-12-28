@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppShellTemplate } from './components/templates/AppShellTemplate';
 import { ApprovalsPage } from './pages/ApprovalsPage';
+import { AssistantsPage } from './pages/AssistantsPage';
 import { AuditPage } from './pages/AuditPage';
 import { CalendarPage } from './pages/CalendarPage';
 import { ChatPage } from './pages/ChatPage';
@@ -12,11 +13,12 @@ import { JobsPage } from './pages/JobsPage';
 import { MemoryPage } from './pages/MemoryPage';
 import { ModelsPage } from './pages/ModelsPage';
 import { NotesPage } from './pages/NotesPage';
-import { PlaceholderPage } from './pages/PlaceholderPage';
 import { RulesPage } from './pages/RulesPage';
 import { RunsPage } from './pages/RunsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { TasksPage } from './pages/TasksPage';
+import { UsagePage } from './pages/UsagePage';
+import { WorkflowsPage } from './pages/WorkflowsPage';
 import { useAppSelector } from './store';
 
 function ThemeController() {
@@ -59,9 +61,9 @@ function ProtectedShell() {
         <Route path="/approvals" element={<ApprovalsPage />} />
         <Route path="/rules" element={<RulesPage />} />
         <Route path="/audit" element={<AuditPage />} />
-        <Route path="/assistants" element={<PlaceholderPage title="Assistants & Plug-ins" milestone="M9" />} />
-        <Route path="/workflows" element={<PlaceholderPage title="Workflow Builder" milestone="M9" />} />
-        <Route path="/usage" element={<PlaceholderPage title="Usage, Cost & Quality" milestone="M10" />} />
+        <Route path="/assistants" element={<AssistantsPage />} />
+        <Route path="/workflows" element={<WorkflowsPage />} />
+        <Route path="/usage" element={<UsagePage />} />
         <Route path="*" element={<Navigate to="/settings" replace />} />
       </Routes>
     </AppShellTemplate>
