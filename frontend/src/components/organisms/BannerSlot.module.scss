@@ -25,3 +25,9 @@
   border-color: var(--info-border);
   color: var(--info-text);
 }
+
+.dryrun {
+  background: var(--dryrun-bg);
+  border-color: var(--dryrun-border);
+  color: var(--dryrun-text);
+}

@@ -1,15 +1,20 @@
 import { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppShellTemplate } from './components/templates/AppShellTemplate';
+import { ApprovalsPage } from './pages/ApprovalsPage';
+import { AuditPage } from './pages/AuditPage';
 import { CalendarPage } from './pages/CalendarPage';
 import { ChatPage } from './pages/ChatPage';
 import { ConnectPage } from './pages/ConnectPage';
 import { DocumentsPage } from './pages/DocumentsPage';
 import { FilesPage } from './pages/FilesPage';
 import { JobsPage } from './pages/JobsPage';
+import { MemoryPage } from './pages/MemoryPage';
 import { ModelsPage } from './pages/ModelsPage';
 import { NotesPage } from './pages/NotesPage';
 import { PlaceholderPage } from './pages/PlaceholderPage';
+import { RulesPage } from './pages/RulesPage';
+import { RunsPage } from './pages/RunsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { TasksPage } from './pages/TasksPage';
 import { useAppSelector } from './store';
@@ -49,11 +54,11 @@ function ProtectedShell() {
         <Route path="/jobs" element={<JobsPage />} />
         <Route path="/models" element={<ModelsPage />} />
         <Route path="/documents" element={<DocumentsPage />} />
-        <Route path="/runs" element={<PlaceholderPage title="Runs & Timeline" milestone="M7" />} />
-        <Route path="/memory" element={<PlaceholderPage title="Memory" milestone="M7" />} />
-        <Route path="/approvals" element={<PlaceholderPage title="Approvals & Alerts" milestone="M8" />} />
-        <Route path="/rules" element={<PlaceholderPage title="Safety Rules & Dry-run" milestone="M8" />} />
-        <Route path="/audit" element={<PlaceholderPage title="Audit Log & Data Controls" milestone="M8" />} />
+        <Route path="/runs" element={<RunsPage />} />
+        <Route path="/memory" element={<MemoryPage />} />
+        <Route path="/approvals" element={<ApprovalsPage />} />
+        <Route path="/rules" element={<RulesPage />} />
+        <Route path="/audit" element={<AuditPage />} />
         <Route path="/assistants" element={<PlaceholderPage title="Assistants & Plug-ins" milestone="M9" />} />
         <Route path="/workflows" element={<PlaceholderPage title="Workflow Builder" milestone="M9" />} />
         <Route path="/usage" element={<PlaceholderPage title="Usage, Cost & Quality" milestone="M10" />} />

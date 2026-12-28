@@ -2,7 +2,7 @@ import { Button } from '../atoms';
 import styles from './BannerSlot.module.scss';
 
 export interface ActiveBanner {
-  tone: 'warn' | 'err' | 'info';
+  tone: 'warn' | 'err' | 'info' | 'dryrun';
   message: string;
   actionLabel: string;
   onAction: () => void;

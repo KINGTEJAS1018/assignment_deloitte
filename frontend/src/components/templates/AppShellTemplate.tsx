@@ -63,8 +63,8 @@ export function AppShellTemplate({ children }: { children: ReactNode }) {
     }
     if (dryRunOn) {
       return {
-        tone: 'warn',
-        message: 'Dry run is on. Nothing will be changed.',
+        tone: 'dryrun',
+        message: 'Dry run is on. Nothing will be changed — actions show "Would do".',
         actionLabel: 'View rules',
         onAction: () => navigate('/rules'),
       };

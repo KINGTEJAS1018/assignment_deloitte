@@ -1,7 +1,11 @@
 import { createApi, type BaseQueryFn } from '@reduxjs/toolkit/query/react';
 import type {
+  ApprovalRequestRecord,
+  AuditRecordItem,
+  AuditVerifyResponse,
   BriefingResponse,
   CalendarOccurrence,
+  DraftArtifactRecord,
   FriendlyApiError,
   HealthResponse,
   HistoryEntry,
@@ -10,6 +14,9 @@ import type {
   LLMProviderGroup,
   LLMUsageRecord,
   ListQueryParams,
+  MeetingRunRecord,
+  MeetingTrendsResponse,
+  MemoryFactRecord,
   MergeResponse,
   NoteRecord,
   PagedResponse,
@@ -19,6 +26,8 @@ import type {
   RagQualityCase,
   RagQualityRun,
   RecurrenceRule,
+  RedactionItem,
+  SafetyRuleRecord,
   ScheduleRecord,
   SystemInfoResponse,
   SystemSettingsResponse,
@@ -194,7 +203,7 @@ const lumiBaseQuery: BaseQueryFn<LumiQueryArgs, unknown, FriendlyApiError> = asy
 export const lumiApi = createApi({
   reducerPath: 'lumiApi',
   baseQuery: lumiBaseQuery,
-  tagTypes: ['Settings', 'SystemInfo', 'Usage', 'Tasks', 'Notes', 'NoteHistory', 'Events', 'Workspaces', 'Files', 'Jobs', 'Schedules', 'Briefing', 'Models', 'RagQuality'],
+  tagTypes: ['Settings', 'SystemInfo', 'Usage', 'Tasks', 'Notes', 'NoteHistory', 'Events', 'Workspaces', 'Files', 'Jobs', 'Schedules', 'Briefing', 'Models', 'RagQuality', 'Meetings', 'Drafts', 'Memory', 'SafetyRules', 'Approvals', 'Audit', 'Redactions'],
   endpoints: (builder) => ({
     getHealth: builder.query<HealthResponse, void>({
       query: () => ({ url: '/api/v1/health', skipAuth: true }),
@@ -553,6 +562,118 @@ export const lumiApi = createApi({
       query: () => ({ url: '/api/v1/rag/quality/runs' }),
       providesTags: ['RagQuality'],
     }),
+
+    // M7: Meetings, Runs, Drafts & Memory
+    listMeetings: builder.query<MeetingRunRecord[], void>({
+      query: () => ({ url: '/api/v1/meetings' }),
+      providesTags: ['Meetings'],
+    }),
+    getMeetingTrends: builder.query<MeetingTrendsResponse, void>({
+      query: () => ({ url: '/api/v1/meetings/trends' }),
+      providesTags: ['Meetings'],
+    }),
+    analyzeMeeting: builder.mutation<MeetingRunRecord, { transcript?: string; transcript_path?: string }>({
+      query: (body) => ({ url: '/api/v1/workflows/meeting-analyze', method: 'POST', body }),
+      invalidatesTags: ['Meetings', 'Tasks'],
+    }),
+    resumeMeetingRun: builder.mutation<MeetingRunRecord, string>({
+      query: (runId) => ({ url: `/api/v1/workflows/runs/${runId}/resume`, method: 'POST' }),
+      invalidatesTags: ['Meetings'],
+    }),
+    replayMeetingRun: builder.mutation<MeetingRunRecord, { runId: string; transcript?: string; model_id?: string }>({
+      query: ({ runId, ...body }) => ({ url: `/api/v1/workflows/runs/${runId}/replay`, method: 'POST', body }),
+      invalidatesTags: ['Meetings'],
+    }),
+    compareMeetingRuns: builder.query<Record<string, unknown>, { left: string; right: string }>({
+      query: ({ left, right }) => ({ url: `/api/v1/workflows/compare?left=${encodeURIComponent(left)}&right=${encodeURIComponent(right)}` }),
+    }),
+    listDrafts: builder.query<DraftArtifactRecord[], void>({
+      query: () => ({ url: '/api/v1/drafts' }),
+      providesTags: ['Drafts'],
+    }),
+    createDraft: builder.mutation<DraftArtifactRecord, { kind: 'email' | 'presentation'; brief: string }>({
+      query: ({ kind, brief }) => ({ url: `/api/v1/drafts/${kind}`, method: 'POST', body: { brief } }),
+      invalidatesTags: ['Drafts'],
+    }),
+    searchMemory: builder.query<MemoryFactRecord[], string>({
+      query: (q) => ({ url: `/api/v1/memory-facts/search?q=${encodeURIComponent(q)}` }),
+      providesTags: ['Memory'],
+    }),
+    createMemory: builder.mutation<MemoryFactRecord, { subject: string; fact_text: string; source?: string; confidence?: number }>({
+      query: (body) => ({ url: '/api/v1/memory-facts', method: 'POST', body }),
+      invalidatesTags: ['Memory'],
+    }),
+    updateMemory: builder.mutation<MemoryFactRecord, { id: string; expected_version: number; fact_text: string; subject?: string }>({
+      query: ({ id, ...body }) => ({ url: `/api/v1/memory-facts/${id}`, method: 'PATCH', body }),
+      invalidatesTags: ['Memory'],
+    }),
+    forgetMemory: builder.mutation<Record<string, unknown>, string>({
+      query: (id) => ({ url: `/api/v1/memory-facts/${id}`, method: 'DELETE' }),
+      invalidatesTags: ['Memory'],
+    }),
+    explainMemory: builder.query<Record<string, unknown>, string>({
+      query: (id) => ({ url: `/api/v1/memory-facts/${id}/why` }),
+    }),
+
+    // M8: Safety, Rules, Approvals, Audit, Redactions, Export & Erase
+    setSafetyMode: builder.mutation<{ dry_run: boolean }, boolean>({
+      query: (dry_run) => ({ url: '/api/v1/safety/mode', method: 'PUT', body: { dry_run } }),
+      invalidatesTags: ['Audit'],
+    }),
+    listSafetyRules: builder.query<SafetyRuleRecord[], void>({
+      query: () => ({ url: '/api/v1/safety/rules' }),
+      providesTags: ['SafetyRules'],
+    }),
+    createSafetyRule: builder.mutation<
+      SafetyRuleRecord,
+      { actor: string; action: string; effect: 'allow' | 'ask' | 'deny'; scope: Record<string, unknown>; reason: string }
+    >({
+      query: (body) => ({ url: '/api/v1/safety/rules', method: 'POST', body }),
+      invalidatesTags: ['SafetyRules', 'Audit'],
+    }),
+    deleteSafetyRule: builder.mutation<Record<string, unknown>, string>({
+      query: (id) => ({ url: `/api/v1/safety/rules/${id}`, method: 'DELETE' }),
+      invalidatesTags: ['SafetyRules', 'Audit'],
+    }),
+    checkSafetyRule: builder.mutation<Record<string, unknown>, Record<string, unknown>>({
+      query: (body) => ({ url: '/api/v1/safety/rules/check', method: 'POST', body }),
+    }),
+    listApprovals: builder.query<ApprovalRequestRecord[], string | undefined>({
+      query: (status) => ({ url: `/api/v1/safety/approvals${status ? `?status=${encodeURIComponent(status)}` : ''}` }),
+      providesTags: ['Approvals'],
+    }),
+    decideApproval: builder.mutation<Record<string, unknown>, { id: string; approved: boolean; reason?: string }>({
+      query: ({ id, ...body }) => ({ url: `/api/v1/safety/approvals/${id}`, method: 'POST', body }),
+      invalidatesTags: ['Approvals', 'Audit'],
+    }),
+    getSafetyAudit: builder.query<AuditVerifyResponse, { q?: string; limit?: number }>({
+      query: ({ q = '', limit = 150 }) => ({ url: `/api/v1/safety/audit?limit=${limit}&q=${encodeURIComponent(q)}` }),
+      providesTags: ['Audit'],
+    }),
+    getSafetyAlerts: builder.query<AuditRecordItem[], void>({
+      query: () => ({ url: '/api/v1/safety/alerts' }),
+      providesTags: ['Audit'],
+    }),
+    listRedactions: builder.query<RedactionItem[], void>({
+      query: () => ({ url: '/api/v1/safety/redactions' }),
+      providesTags: ['Redactions'],
+    }),
+    scanRedactions: builder.mutation<{ redacted_text: string; count: number; items: RedactionItem[] }, { text: string; source?: string }>({
+      query: (body) => ({ url: '/api/v1/safety/redactions/scan', method: 'POST', body }),
+      invalidatesTags: ['Redactions', 'Audit'],
+    }),
+    revealRedaction: builder.mutation<{ raw_value: string }, string>({
+      query: (id) => ({ url: `/api/v1/safety/redactions/${id}/reveal`, method: 'POST' }),
+      invalidatesTags: ['Redactions', 'Audit'],
+    }),
+    exportData: builder.mutation<Record<string, unknown>, string[]>({
+      query: (scope) => ({ url: '/api/v1/safety/export', method: 'POST', body: { scope } }),
+      invalidatesTags: ['Audit'],
+    }),
+    eraseData: builder.mutation<Record<string, unknown>, { scope: string[]; confirmation_token?: string }>({
+      query: (body) => ({ url: '/api/v1/safety/erase', method: 'POST', body }),
+      invalidatesTags: ['Audit', 'Tasks', 'Notes', 'Memory'],
+    }),
   }),
 });
 
@@ -605,4 +726,31 @@ export const {
   useSaveRagQualityMutation,
   useRunRagQualityMutation,
   useListRagQualityRunsQuery,
+  useListMeetingsQuery,
+  useGetMeetingTrendsQuery,
+  useAnalyzeMeetingMutation,
+  useResumeMeetingRunMutation,
+  useReplayMeetingRunMutation,
+  useLazyCompareMeetingRunsQuery,
+  useListDraftsQuery,
+  useCreateDraftMutation,
+  useSearchMemoryQuery,
+  useCreateMemoryMutation,
+  useUpdateMemoryMutation,
+  useForgetMemoryMutation,
+  useLazyExplainMemoryQuery,
+  useSetSafetyModeMutation,
+  useListSafetyRulesQuery,
+  useCreateSafetyRuleMutation,
+  useDeleteSafetyRuleMutation,
+  useCheckSafetyRuleMutation,
+  useListApprovalsQuery,
+  useDecideApprovalMutation,
+  useGetSafetyAuditQuery,
+  useGetSafetyAlertsQuery,
+  useListRedactionsQuery,
+  useScanRedactionsMutation,
+  useRevealRedactionMutation,
+  useExportDataMutation,
+  useEraseDataMutation,
 } = lumiApi;

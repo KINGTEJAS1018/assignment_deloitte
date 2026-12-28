@@ -321,3 +321,106 @@ export interface RagQualityRun {
   details?: Array<{ question: string; hit: boolean }>;
 }
 
+// ------------------------------------------------------------------
+// M7: Meetings, Drafts, Durable Runs & Memory
+// ------------------------------------------------------------------
+export interface MeetingRunRecord {
+  run_id?: string;
+  id?: string;
+  status?: string;
+  transcript?: string;
+  result?: {
+    summary?: string;
+    speakers?: string[];
+    action_items?: Array<{ action?: string; owner?: string; text?: string }>;
+  };
+  linked_tasks?: Array<{ id?: string; title?: string }>;
+  parent_run_id?: string | null;
+  source_checkpoint_id?: string | null;
+  attempts?: number;
+  created_at?: string;
+  [key: string]: unknown;
+}
+
+export interface MeetingTrendsResponse {
+  total_meetings?: number;
+  speakers?: Record<string, number>;
+  actions_by_owner?: Record<string, number>;
+  [key: string]: unknown;
+}
+
+export interface DraftArtifactRecord {
+  id: string;
+  kind: 'email' | 'presentation';
+  brief?: string;
+  subject?: string;
+  body?: string;
+  title?: string;
+  slides?: Array<{ title?: string; bullets?: string[] }>;
+  html: string;
+  created_at?: string;
+}
+
+export interface MemoryFactRecord {
+  id: string;
+  version: number;
+  subject: string;
+  fact_text: string;
+  source: string;
+  confidence: number;
+  created_at?: string;
+  updated_at?: string;
+  deleted_at?: string | null;
+}
+
+// ------------------------------------------------------------------
+// M8: Safety, Approvals, Rules, Audit, Redactions & Data Controls
+// ------------------------------------------------------------------
+export interface SafetyRuleRecord {
+  id: string;
+  actor: string;
+  action: string;
+  effect: 'allow' | 'ask' | 'deny';
+  scope: { folder_prefix?: string; max_spend_usd?: number };
+  reason: string;
+  is_active: boolean;
+  created_at?: string;
+}
+
+export interface ApprovalRequestRecord {
+  id: string;
+  actor: string;
+  action: string;
+  payload: Record<string, unknown>;
+  status: string;
+  expires_at: string;
+  decision_reason?: string | null;
+  created_at?: string;
+}
+
+export interface AuditRecordItem {
+  id: string;
+  sequence: number;
+  actor: string;
+  action: string;
+  decision: string;
+  payload: Record<string, unknown>;
+  record_hash: string;
+}
+
+export interface AuditVerifyResponse {
+  valid: boolean;
+  checked: number;
+  total: number;
+  records: AuditRecordItem[];
+}
+
+export interface RedactionItem {
+  id: string;
+  category: string;
+  source: string;
+  masked_preview: string;
+  status: string;
+  created_at?: string;
+}
+

@@ -43,12 +43,17 @@
   --info-border: #b3d2fa;
   --info-text: #1b4f9c;
 
+  // Dry-run purple (from Lumi UI PDF p.5 & p.8: "A purple banner is on every screen while it is on.")
+  --dryrun-bg: #f3efff;
+  --dryrun-border: #cfc2fa;
+  --dryrun-text: #5b3fd6;
+
   // System font stack — local only (no web fonts)
   --font-sans: "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-  // Layout dimensions (App Shell spec)
-  --rail-width: 216px;
+  // Layout dimensions (Redlines spec PDF p.20)
+  --rail-width: 218px;
   --rail-collapsed: 60px;
   --topbar-height: 54px;
   --content-pad-y: 18px;
@@ -87,4 +92,7 @@
   --info-bg: rgba(59, 130, 246, 0.15);
   --info-border: rgba(59, 130, 246, 0.38);
   --info-text: #93c5fd;
+  --dryrun-bg: rgba(139, 92, 246, 0.16);
+  --dryrun-border: rgba(139, 92, 246, 0.42);
+  --dryrun-text: #c4b5fd;
 }
