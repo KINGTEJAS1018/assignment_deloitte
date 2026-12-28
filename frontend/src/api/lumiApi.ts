@@ -14,6 +14,10 @@ import type {
   NoteRecord,
   PagedResponse,
   ParsedDateResponse,
+  RagAskResponse,
+  RagIndexResponse,
+  RagQualityCase,
+  RagQualityRun,
   RecurrenceRule,
   ScheduleRecord,
   SystemInfoResponse,
@@ -190,7 +194,7 @@ const lumiBaseQuery: BaseQueryFn<LumiQueryArgs, unknown, FriendlyApiError> = asy
 export const lumiApi = createApi({
   reducerPath: 'lumiApi',
   baseQuery: lumiBaseQuery,
-  tagTypes: ['Settings', 'SystemInfo', 'Usage', 'Tasks', 'Notes', 'NoteHistory', 'Events', 'Workspaces', 'Files', 'Jobs', 'Schedules', 'Briefing', 'Models'],
+  tagTypes: ['Settings', 'SystemInfo', 'Usage', 'Tasks', 'Notes', 'NoteHistory', 'Events', 'Workspaces', 'Files', 'Jobs', 'Schedules', 'Briefing', 'Models', 'RagQuality'],
   endpoints: (builder) => ({
     getHealth: builder.query<HealthResponse, void>({
       query: () => ({ url: '/api/v1/health', skipAuth: true }),
@@ -521,6 +525,34 @@ export const lumiApi = createApi({
       query: (limit = 50) => ({ url: `/api/v1/llm/usage?limit=${limit}` }),
       providesTags: ['Usage'],
     }),
+
+    // M6: Knowledge, Indexing, Cited Answers & Quality
+    indexRagFolder: builder.mutation<RagIndexResponse, { folder: string; repair?: boolean }>({
+      query: (body) => ({ url: '/api/v1/rag/index', method: 'POST', body }),
+    }),
+    enqueueRagIndexJob: builder.mutation<Record<string, unknown>, { folder: string; repair?: boolean }>({
+      query: (body) => ({ url: '/api/v1/rag/index/jobs', method: 'POST', body }),
+      invalidatesTags: ['Jobs'],
+    }),
+    askRag: builder.mutation<RagAskResponse, { question: string; top_k?: number }>({
+      query: (body) => ({ url: '/api/v1/rag/ask', method: 'POST', body }),
+    }),
+    getRagQuality: builder.query<{ cases: RagQualityCase[] }, void>({
+      query: () => ({ url: '/api/v1/rag/quality' }),
+      providesTags: ['RagQuality'],
+    }),
+    saveRagQuality: builder.mutation<{ cases: RagQualityCase[] }, { cases: RagQualityCase[] }>({
+      query: (body) => ({ url: '/api/v1/rag/quality', method: 'PUT', body }),
+      invalidatesTags: ['RagQuality'],
+    }),
+    runRagQuality: builder.mutation<RagQualityRun, number | undefined>({
+      query: (topK = 4) => ({ url: `/api/v1/rag/quality/run?top_k=${topK}`, method: 'POST' }),
+      invalidatesTags: ['RagQuality'],
+    }),
+    listRagQualityRuns: builder.query<{ runs?: RagQualityRun[]; items?: RagQualityRun[] } | RagQualityRun[], void>({
+      query: () => ({ url: '/api/v1/rag/quality/runs' }),
+      providesTags: ['RagQuality'],
+    }),
   }),
 });
 
@@ -566,4 +598,11 @@ export const {
   useListLLMModelsQuery,
   useSetDefaultLLMModelMutation,
   useListLLMUsageQuery,
+  useIndexRagFolderMutation,
+  useEnqueueRagIndexJobMutation,
+  useAskRagMutation,
+  useGetRagQualityQuery,
+  useSaveRagQualityMutation,
+  useRunRagQualityMutation,
+  useListRagQualityRunsQuery,
 } = lumiApi;

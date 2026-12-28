@@ -4,6 +4,7 @@ import { AppShellTemplate } from './components/templates/AppShellTemplate';
 import { CalendarPage } from './pages/CalendarPage';
 import { ChatPage } from './pages/ChatPage';
 import { ConnectPage } from './pages/ConnectPage';
+import { DocumentsPage } from './pages/DocumentsPage';
 import { FilesPage } from './pages/FilesPage';
 import { JobsPage } from './pages/JobsPage';
 import { ModelsPage } from './pages/ModelsPage';
@@ -47,7 +48,7 @@ function ProtectedShell() {
         <Route path="/chat" element={<ChatPage />} />
         <Route path="/jobs" element={<JobsPage />} />
         <Route path="/models" element={<ModelsPage />} />
-        <Route path="/documents" element={<PlaceholderPage title="Documents & Knowledge" milestone="M6" />} />
+        <Route path="/documents" element={<DocumentsPage />} />
         <Route path="/runs" element={<PlaceholderPage title="Runs & Timeline" milestone="M7" />} />
         <Route path="/memory" element={<PlaceholderPage title="Memory" milestone="M7" />} />
         <Route path="/approvals" element={<PlaceholderPage title="Approvals & Alerts" milestone="M8" />} />

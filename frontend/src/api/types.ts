@@ -261,3 +261,63 @@ export interface AssistantChatResponse {
   warnings?: string[];
 }
 
+// ------------------------------------------------------------------
+// M6: Knowledge, Indexing, Cited Answers, Contradictions & Quality
+// ------------------------------------------------------------------
+export interface RagIndexResponse {
+  indexed?: number;
+  unchanged?: number;
+  removed?: number;
+  failed?: Array<{ path?: string; file?: string; error?: string; reason?: string }>;
+  files?: Array<{ path: string; status: string; error?: string }>;
+  [key: string]: unknown;
+}
+
+export interface RagSourcePassage {
+  chunk_id?: string;
+  id?: string;
+  file_path: string;
+  file_hash?: string;
+  content: string;
+  score?: number;
+  start_offset?: number;
+  end_offset?: number;
+  matches?: string[];
+}
+
+export interface RagContradiction {
+  topic?: string;
+  summary?: string;
+  left_source?: string;
+  right_source?: string;
+  left_text?: string;
+  right_text?: string;
+  values?: string[];
+  [key: string]: unknown;
+}
+
+export interface RagAskResponse {
+  answer: string;
+  found?: boolean;
+  sources: RagSourcePassage[];
+  contradictions?: RagContradiction[];
+  conflict_hints?: RagContradiction[];
+  model_id?: string;
+  cost_usd?: number;
+}
+
+export interface RagQualityCase {
+  question: string;
+  expected_sources: string[];
+}
+
+export interface RagQualityRun {
+  id?: string;
+  run_at?: string;
+  created_at?: string;
+  score: number;
+  total?: number;
+  hits?: number;
+  details?: Array<{ question: string; hit: boolean }>;
+}
+
