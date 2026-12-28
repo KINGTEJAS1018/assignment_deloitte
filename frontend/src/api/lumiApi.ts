@@ -1,18 +1,25 @@
 import { createApi, type BaseQueryFn } from '@reduxjs/toolkit/query/react';
 import type {
+  BriefingResponse,
   CalendarOccurrence,
   FriendlyApiError,
   HealthResponse,
   HistoryEntry,
+  JobRecord,
+  LLMModelRecord,
+  LLMProviderGroup,
+  LLMUsageRecord,
   ListQueryParams,
   MergeResponse,
   NoteRecord,
   PagedResponse,
   ParsedDateResponse,
   RecurrenceRule,
+  ScheduleRecord,
   SystemInfoResponse,
   SystemSettingsResponse,
   TaskRecord,
+  UploadSession,
   UsageSummaryResponse,
   WorkspaceFileEntry,
 } from './types';
@@ -183,7 +190,7 @@ const lumiBaseQuery: BaseQueryFn<LumiQueryArgs, unknown, FriendlyApiError> = asy
 export const lumiApi = createApi({
   reducerPath: 'lumiApi',
   baseQuery: lumiBaseQuery,
-  tagTypes: ['Settings', 'SystemInfo', 'Usage', 'Tasks', 'Notes', 'NoteHistory', 'Events', 'Workspaces', 'Files'],
+  tagTypes: ['Settings', 'SystemInfo', 'Usage', 'Tasks', 'Notes', 'NoteHistory', 'Events', 'Workspaces', 'Files', 'Jobs', 'Schedules', 'Briefing', 'Models'],
   endpoints: (builder) => ({
     getHealth: builder.query<HealthResponse, void>({
       query: () => ({ url: '/api/v1/health', skipAuth: true }),
@@ -435,6 +442,85 @@ export const lumiApi = createApi({
       }),
       invalidatesTags: ['Files'],
     }),
+
+    // M4: Jobs, Schedules, Briefing & Uploads
+    listJobs: builder.query<JobRecord[], string | undefined>({
+      query: (status) => ({
+        url: `/api/v1/jobs${status ? `?status=${encodeURIComponent(status)}` : ''}`,
+      }),
+      providesTags: ['Jobs'],
+    }),
+    cancelJob: builder.mutation<JobRecord, string>({
+      query: (jobId) => ({ url: `/api/v1/jobs/${jobId}/cancel`, method: 'POST' }),
+      invalidatesTags: ['Jobs'],
+    }),
+    listSchedules: builder.query<ScheduleRecord[], void>({
+      query: () => ({ url: '/api/v1/schedules' }),
+      providesTags: ['Schedules'],
+    }),
+    createSchedule: builder.mutation<
+      ScheduleRecord,
+      {
+        name: string;
+        job_type: string;
+        timezone: string;
+        freq: 'once' | 'daily' | 'weekly' | 'monthly';
+        interval: number;
+        missed_policy: 'run_late' | 'drop' | 'merge';
+        next_run_at: string;
+      }
+    >({
+      query: (body) => ({ url: '/api/v1/schedules', method: 'POST', body }),
+      invalidatesTags: ['Schedules'],
+    }),
+    updateSchedule: builder.mutation<
+      ScheduleRecord,
+      {
+        id: string;
+        name?: string;
+        freq?: 'once' | 'daily' | 'weekly' | 'monthly';
+        missed_policy?: 'run_late' | 'drop' | 'merge';
+        is_active?: boolean;
+      }
+    >({
+      query: ({ id, ...body }) => ({ url: `/api/v1/schedules/${id}`, method: 'PATCH', body }),
+      invalidatesTags: ['Schedules'],
+    }),
+    getBriefing: builder.query<BriefingResponse, void>({
+      query: () => ({ url: '/api/v1/briefing' }),
+      providesTags: ['Briefing'],
+    }),
+    initUpload: builder.mutation<
+      UploadSession,
+      { filename: string; total_bytes: number; target_rel_path: string; declared_content_type?: string }
+    >({
+      query: (body) => ({ url: '/api/v1/uploads/init', method: 'POST', body }),
+    }),
+    cancelUpload: builder.mutation<UploadSession, string>({
+      query: (uploadId) => ({ url: `/api/v1/uploads/${uploadId}/cancel`, method: 'POST' }),
+    }),
+
+    // M5: LLM Providers, Models, Default & Usage
+    listLLMProviders: builder.query<LLMProviderGroup[], void>({
+      query: () => ({ url: '/api/v1/llm/providers' }),
+      providesTags: ['Models'],
+    }),
+    listLLMModels: builder.query<LLMModelRecord[], void>({
+      query: () => ({ url: '/api/v1/llm/models' }),
+      providesTags: ['Models'],
+    }),
+    setDefaultLLMModel: builder.mutation<Record<string, unknown>, string>({
+      query: (model_id) => ({
+        url: '/api/v1/llm/default-model',
+        method: 'PUT',
+        body: { model_id },
+      }),
+      invalidatesTags: ['Models', 'SystemInfo'],
+    }),
+    listLLMUsage: builder.query<LLMUsageRecord[], number | undefined>({
+      query: (limit = 50) => ({ url: `/api/v1/llm/usage?limit=${limit}` }),
+      providesTags: ['Usage'],
+    }),
   }),
 });
 
@@ -468,4 +554,16 @@ export const {
   useLazyReadFileContentQuery,
   useWriteFileContentMutation,
   useDeleteFileEntryMutation,
+  useListJobsQuery,
+  useCancelJobMutation,
+  useListSchedulesQuery,
+  useCreateScheduleMutation,
+  useUpdateScheduleMutation,
+  useGetBriefingQuery,
+  useInitUploadMutation,
+  useCancelUploadMutation,
+  useListLLMProvidersQuery,
+  useListLLMModelsQuery,
+  useSetDefaultLLMModelMutation,
+  useListLLMUsageQuery,
 } = lumiApi;

@@ -15,6 +15,13 @@ const COMMON_ZONES = [
   'America/Los_Angeles',
 ];
 
+function toDateTimeLocal(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export interface EventDraftPayload {
   title: string;
   description: string;
@@ -58,11 +65,11 @@ export function EventEditorModal({
     setTitle(event?.title ?? '');
     setDescription(event?.description ?? '');
     setTimezone(event?.timezone ?? userTz);
-    setStartLocal(event ? event.start_at.slice(0, 16) : new Date().toISOString().slice(0, 16));
+    setStartLocal(event ? toDateTimeLocal(event.start_at) : toDateTimeLocal(new Date().toISOString()));
     setEndLocal(
       event
-        ? event.end_at.slice(0, 16)
-        : new Date(Date.now() + 60 * 60 * 1000).toISOString().slice(0, 16)
+        ? toDateTimeLocal(event.end_at)
+        : toDateTimeLocal(new Date(Date.now() + 60 * 60 * 1000).toISOString())
     );
     setFreq(event?.recurrence?.freq ?? 'none');
     setPhrase('');
@@ -82,8 +89,8 @@ export function EventEditorModal({
       setParsedHint(res.interpretation);
       const start = new Date(res.parsed_at);
       const end = new Date(start.getTime() + 60 * 60 * 1000);
-      setStartLocal(start.toISOString().slice(0, 16));
-      setEndLocal(end.toISOString().slice(0, 16));
+      setStartLocal(toDateTimeLocal(start.toISOString()));
+      setEndLocal(toDateTimeLocal(end.toISOString()));
     } catch {
       setParseError('Could not understand that phrase. Try "tomorrow 5pm" or "next Friday 3pm".');
     }

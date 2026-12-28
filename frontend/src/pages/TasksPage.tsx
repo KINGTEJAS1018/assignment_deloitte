@@ -102,8 +102,9 @@ export function TasksPage() {
     } catch (err) {
       const f = err as FriendlyApiError;
       if (f?.status === 409 && selected) {
-        await refetch();
-        setConflict({ values, server: selected });
+        const refreshed = await refetch();
+        const latest = refreshed.data?.items.find((item) => item.id === selected.id) ?? selected;
+        setConflict({ values, server: latest });
         setSaveStatus('idle');
       } else {
         setSaveStatus('error');
@@ -267,7 +268,7 @@ export function TasksPage() {
         open={Boolean(conflict)}
         entityLabel="task"
         baseVersion={selected?.version ?? 1}
-        serverVersion={(conflict?.server.version ?? 1) + 1}
+        serverVersion={conflict?.server.version ?? ((selected?.version ?? 1) + 1)}
         yoursText={conflict ? `${conflict.values.title}\n\n${conflict.values.description}` : ''}
         theirsText={conflict ? `${conflict.server.title}\n\n${conflict.server.description}` : ''}
         combinedHint="Choose 'Keep mine' to overwrite with your text, 'Take theirs' to reload, or 'Combine' to auto-merge."

@@ -51,6 +51,7 @@ export function NotesPage() {
   const [content, setContent] = useState('');
   const [tagsInput, setTagsInput] = useState('');
   const [saveStatus, setSaveStatus] = useState<SaveStatusKind>('idle');
+  const [conflictServer, setConflictServer] = useState<NoteRecord | null>(null);
   const [conflictOpen, setConflictOpen] = useState(false);
   const pendingKeyRef = useRef<string | null>(null);
 
@@ -129,6 +130,9 @@ export function NotesPage() {
     } catch (err) {
       const f = err as FriendlyApiError;
       if (f?.status === 409 && selected) {
+        const refreshed = await refetch();
+        const latest = refreshed.data?.items.find((item) => item.id === selected.id) ?? selected;
+        setConflictServer(latest);
         setConflictOpen(true);
         setSaveStatus('idle');
       } else {
@@ -328,16 +332,20 @@ export function NotesPage() {
         open={conflictOpen}
         entityLabel="note"
         baseVersion={selected?.version ?? 1}
-        serverVersion={(selected?.version ?? 1) + 1}
+        serverVersion={conflictServer?.version ?? ((selected?.version ?? 1) + 1)}
         yoursText={content}
-        theirsText={selected?.content ?? ''}
+        theirsText={conflictServer?.content ?? selected?.content ?? ''}
         onKeepMine={() => handleSave('overwrite')}
         onTakeTheirs={() => {
           setConflictOpen(false);
+          setConflictServer(null);
           refetch();
         }}
         onCombine={() => handleSave('auto_merge')}
-        onCancel={() => setConflictOpen(false)}
+        onCancel={() => {
+          setConflictOpen(false);
+          setConflictServer(null);
+        }}
       />
     </div>
   );

@@ -152,3 +152,112 @@ export interface WorkspaceFileEntry {
   size_bytes: number;
 }
 
+// ------------------------------------------------------------------
+// M4: Streaming, Jobs, Schedules, Briefing & Uploads
+// ------------------------------------------------------------------
+export interface JobRecord {
+  id: string;
+  job_type: string;
+  payload: Record<string, unknown>;
+  priority: number;
+  status: string;
+  attempts: number;
+  max_attempts: number;
+  progress_pct: number;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ScheduleRecord {
+  id: string;
+  name: string;
+  job_type: string;
+  payload: Record<string, unknown>;
+  timezone: string;
+  freq: 'once' | 'daily' | 'weekly' | 'monthly';
+  interval: number;
+  missed_policy: 'run_late' | 'drop' | 'merge';
+  next_run_at: string;
+  last_run_at: string | null;
+  is_active: boolean;
+}
+
+export interface BriefingResponse {
+  open_tasks: number;
+  total_notes: number;
+  upcoming_events: number;
+  top_task: string | null;
+  cached?: boolean;
+}
+
+export interface UploadSession {
+  id: string;
+  filename: string;
+  target_rel_path: string;
+  total_bytes: number;
+  received_bytes: number;
+  status: string;
+}
+
+// ------------------------------------------------------------------
+// M5: Models, Cost & First Assistants
+// ------------------------------------------------------------------
+export interface LLMModelRecord {
+  id: string;
+  provider: string;
+  model_name: string;
+  tier: number;
+  input_cost_per_1k: number;
+  output_cost_per_1k: number;
+  api_key_env_var: string;
+  is_enabled: boolean;
+  is_default: boolean;
+}
+
+export interface LLMProviderGroup {
+  provider: string;
+  api_key_env_var?: string;
+  key_configured?: boolean;
+  models: LLMModelRecord[];
+}
+
+export interface LLMUsageRecord {
+  id: string;
+  run_id: string | null;
+  assistant_name: string;
+  model_id: string;
+  provider: string;
+  attempt_number: number;
+  status: string;
+  selected_reason: string;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  error_message: string | null;
+  created_at: string;
+}
+
+export type AssistantName = 'general' | 'personalised' | 'calendar' | 'task';
+
+export interface AssistantActionCard {
+  kind: string;
+  summary: string;
+  entity_type?: string;
+  entity_id?: string;
+}
+
+export interface AssistantChatResponse {
+  assistant: AssistantName;
+  conversation_id: string;
+  reply: string;
+  model_id?: string;
+  provider?: string;
+  cost_usd?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  attempts?: Array<{ model_id: string; status: string; error?: string }>;
+  actions?: AssistantActionCard[];
+  warnings?: string[];
+}
+
