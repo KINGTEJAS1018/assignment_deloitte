@@ -15,6 +15,7 @@ export function AuditPage() {
   const [search, setSearch] = useState('');
   const [scanText, setScanText] = useState('');
   const [redactedResult, setRedactedResult] = useState<string | null>(null);
+  const [redactionNotice, setRedactionNotice] = useState<string | null>(null);
   const [revealedMap, setRevealedMap] = useState<Record<string, string>>({});
   const [eraseToken, setEraseToken] = useState<string | null>(null);
   const [erasePreviewCounts, setErasePreviewCounts] = useState<Record<string, number> | null>(null);
@@ -109,14 +110,27 @@ export function AuditPage() {
               variant="primary"
               onClick={async () => {
                 if (!scanText.trim()) return;
-                const res = await scanRedactions({ text: scanText, source: 'ui_scan' }).unwrap();
-                setRedactedResult(res.redacted_text);
-                setScanText('');
+                setRedactionNotice(null);
+                try {
+                  const res = await scanRedactions({ text: scanText, source: 'ui_scan' }).unwrap();
+                  setRedactedResult(res.redacted_text);
+                  setScanText('');
+                  if (res.count === 0) {
+                    setRedactionNotice('No matching personal data found (try an email, phone, API key, SSN, or card number).');
+                  }
+                } catch (err) {
+                  const msg =
+                    err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
+                      ? err.message
+                      : 'Could not scan text for personal data.';
+                  setRedactionNotice(msg);
+                }
               }}
             >
               Scan & hide personal data
             </Button>
           </div>
+          {redactionNotice && <AlertBox tone="warn">{redactionNotice}</AlertBox>}
           {redactedResult && <AlertBox tone="info">Redacted result: {redactedResult}</AlertBox>}
 
           {redactions.map((item) => (
@@ -131,8 +145,17 @@ export function AuditPage() {
                 <Button
                   size="sm"
                   onClick={async () => {
-                    const res = await revealRedaction(item.id).unwrap();
-                    setRevealedMap((prev) => ({ ...prev, [item.id]: res.raw_value }));
+                    setRedactionNotice(null);
+                    try {
+                      const res = await revealRedaction(item.id).unwrap();
+                      setRevealedMap((prev) => ({ ...prev, [item.id]: res.raw_value }));
+                    } catch (err) {
+                      const msg =
+                        err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
+                          ? err.message
+                          : 'Could not undo hiding (check if Dry-run mode is ON).';
+                      setRedactionNotice(msg);
+                    }
                   }}
                 >
                   Undo hiding

@@ -216,7 +216,7 @@ const lumiBaseQuery: BaseQueryFn<LumiQueryArgs, unknown, FriendlyApiError> = asy
 export const lumiApi = createApi({
   reducerPath: 'lumiApi',
   baseQuery: lumiBaseQuery,
-  tagTypes: ['Settings', 'SystemInfo', 'Usage', 'Tasks', 'Notes', 'NoteHistory', 'Events', 'Workspaces', 'Files', 'Jobs', 'Schedules', 'Briefing', 'Models', 'RagQuality', 'Meetings', 'Drafts', 'Memory', 'SafetyRules', 'Approvals', 'Audit', 'Redactions', 'CustomAssistants', 'Plugins', 'Workflows', 'Monitoring'],
+  tagTypes: ['Settings', 'SystemInfo', 'Usage', 'Tasks', 'Notes', 'NoteHistory', 'Events', 'Workspaces', 'Files', 'Jobs', 'Schedules', 'Briefing', 'Models', 'RagQuality', 'Meetings', 'Drafts', 'Memory', 'SafetyRules', 'SafetyMode', 'Approvals', 'Audit', 'Redactions', 'CustomAssistants', 'Plugins', 'Workflows', 'Monitoring'],
   endpoints: (builder) => ({
     getHealth: builder.query<HealthResponse, void>({
       query: () => ({ url: '/api/v1/health', skipAuth: true }),
@@ -246,6 +246,7 @@ export const lumiApi = createApi({
     }),
     getSafetyMode: builder.query<{ dry_run: boolean }, void>({
       query: () => ({ url: '/api/v1/safety/mode' }),
+      providesTags: ['SafetyMode'],
     }),
 
     // M2: Tasks
@@ -643,7 +644,7 @@ export const lumiApi = createApi({
     // M8: Safety, Rules, Approvals, Audit, Redactions, Export & Erase
     setSafetyMode: builder.mutation<{ dry_run: boolean }, boolean>({
       query: (dry_run) => ({ url: '/api/v1/safety/mode', method: 'PUT', body: { dry_run } }),
-      invalidatesTags: ['Audit'],
+      invalidatesTags: ['SafetyMode', 'Audit'],
     }),
     listSafetyRules: builder.query<SafetyRuleRecord[], void>({
       query: () => ({ url: '/api/v1/safety/rules' }),
