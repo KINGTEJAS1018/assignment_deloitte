@@ -276,7 +276,7 @@ export const lumiApi = createApi({
         body,
         headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
       }),
-      invalidatesTags: ['Tasks'],
+      invalidatesTags: ['Tasks', 'Approvals', 'Audit'],
     }),
     updateTask: builder.mutation<
       MergeResponse<TaskRecord>,

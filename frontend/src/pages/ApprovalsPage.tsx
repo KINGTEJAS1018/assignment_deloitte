@@ -7,14 +7,21 @@ import { Badge, Button } from '../components/atoms';
 import { ListStateView } from '../components/molecules';
 
 export function ApprovalsPage() {
-  const { data: approvals = [], isLoading, isError, refetch } = useListApprovalsQuery(undefined);
-  const { data: alerts = [] } = useGetSafetyAlertsQuery();
+  const { data: approvals = [], isLoading, isError, refetch } = useListApprovalsQuery(undefined, {
+    refetchOnMountOrArgChange: true,
+  });
+  const { data: alerts = [] } = useGetSafetyAlertsQuery(undefined, {
+    refetchOnMountOrArgChange: true,
+  });
   const [decideApproval] = useDecideApprovalMutation();
 
   return (
     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 340px', gap: 16, alignItems: 'start' }}>
       <section className="lumi-card" style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <h2 style={{ margin: 0, fontSize: 18 }}>Approvals</h2>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+          <h2 style={{ margin: 0, fontSize: 18 }}>Approvals</h2>
+          <Button size="sm" onClick={() => refetch()}>Refresh</Button>
+        </div>
         {isLoading ? (
           <ListStateView kind="loading" />
         ) : isError ? (
