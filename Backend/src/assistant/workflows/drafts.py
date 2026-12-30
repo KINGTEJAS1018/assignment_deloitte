@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from html import escape
 import json
+import re
 import uuid
 from typing import Any
 
@@ -14,6 +15,25 @@ from assistant.errors import NotFoundError, AssistantError
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from assistant.llm.gateway import LLMGateway
+
+
+def _extract_json_object(raw: str) -> dict[str, Any]:
+    """Parse JSON even when a model wraps it in markdown fences or extra prose."""
+    text = raw.strip()
+    fence = re.search(r"```(?:json)?\s*(.*?)```", text, flags=re.IGNORECASE | re.DOTALL)
+    if fence:
+        text = fence.group(1).strip()
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start == -1 or end <= start:
+            raise
+        parsed = json.loads(text[start : end + 1])
+    if not isinstance(parsed, dict):
+        raise ValueError("Expected a JSON object.")
+    return parsed
 
 
 class DraftService:
@@ -42,13 +62,13 @@ class DraftService:
         schema = ('{"subject":"...","body":"..."}' if kind == "email" else
                   '{"title":"...","slides":[{"title":"...","bullets":["..."]}]}')
         response = await self._gateway.invoke(
-            [SystemMessage(content=f"Write a {label} draft as JSON matching {schema}. Use plain text field values. Do not invent recipients or send anything."),
+            [SystemMessage(content=f"Write a {label} draft as raw JSON only (no markdown code fences, no extra prose) matching {schema}. Use plain text field values. Do not invent recipients or send anything."),
              HumanMessage(content=brief)],
             assistant_name=f"{label}_draft", model_id=model_id, reason=f"draft:{label}",
         )
         content = str(response.message.content or "").strip()
         try:
-            structured = json.loads(content)
+            structured = _extract_json_object(content)
             if kind == "email":
                 if not isinstance(structured.get("subject"), str) or not isinstance(structured.get("body"), str):
                     raise ValueError("Invalid email fields")
