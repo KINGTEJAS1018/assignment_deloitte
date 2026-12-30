@@ -608,8 +608,16 @@ export const lumiApi = createApi({
       query: () => ({ url: '/api/v1/drafts' }),
       providesTags: ['Drafts'],
     }),
+    getDraft: builder.query<DraftArtifactRecord, string>({
+      query: (id) => ({ url: `/api/v1/drafts/${encodeURIComponent(id)}` }),
+    }),
     createDraft: builder.mutation<DraftArtifactRecord, { kind: 'email' | 'presentation'; brief: string }>({
-      query: ({ kind, brief }) => ({ url: `/api/v1/drafts/${kind}`, method: 'POST', body: { brief } }),
+      query: ({ kind, brief }) => ({
+        url: `/api/v1/drafts/${kind}`,
+        method: 'POST',
+        body: { brief },
+        timeoutMs: 60000,
+      }),
       invalidatesTags: ['Drafts'],
     }),
     searchMemory: builder.query<MemoryFactRecord[], string>({
@@ -866,6 +874,7 @@ export const {
   useReplayMeetingRunMutation,
   useLazyCompareMeetingRunsQuery,
   useListDraftsQuery,
+  useLazyGetDraftQuery,
   useCreateDraftMutation,
   useSearchMemoryQuery,
   useCreateMemoryMutation,

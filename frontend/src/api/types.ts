@@ -365,7 +365,13 @@ export interface DraftArtifactRecord {
   body?: string;
   title?: string;
   slides?: Array<{ title?: string; bullets?: string[] }>;
-  html: string;
+  structure?: {
+    subject?: string;
+    body?: string;
+    title?: string;
+    slides?: Array<{ title?: string; bullets?: string[] }>;
+  };
+  html?: string;
   created_at?: string;
 }
 

@@ -4,6 +4,7 @@ import {
   useCreateDraftMutation,
   useGetMeetingTrendsQuery,
   useLazyCompareMeetingRunsQuery,
+  useLazyGetDraftQuery,
   useListDraftsQuery,
   useListMeetingsQuery,
   useReplayMeetingRunMutation,
@@ -30,9 +31,11 @@ export function RunsPage() {
   const [replayRun, { isLoading: replaying }] = useReplayMeetingRunMutation();
   const [triggerCompare, { data: comparison }] = useLazyCompareMeetingRunsQuery();
   const { data: drafts = [] } = useListDraftsQuery();
+  const [fetchDraft, { isFetching: loadingDraft }] = useLazyGetDraftQuery();
   const [createDraft, { isLoading: creatingDraft }] = useCreateDraftMutation();
 
   function downloadHtml(draft: DraftArtifactRecord) {
+    if (!draft.html) return;
     const blob = new Blob([draft.html], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -225,9 +228,19 @@ export function RunsPage() {
               variant="primary"
               disabled={creatingDraft || !draftBrief.trim()}
               onClick={async () => {
-                const created = await createDraft({ kind: draftKind, brief: draftBrief.trim() }).unwrap();
-                setSelectedDraft(created);
-                setDraftBrief('');
+                setNotice(null);
+                try {
+                  const created = await createDraft({ kind: draftKind, brief: draftBrief.trim() }).unwrap();
+                  setSelectedDraft(created);
+                  setDraftBrief('');
+                  setNotice(`Draft created (${created.id}).`);
+                } catch (err) {
+                  const msg =
+                    err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
+                      ? err.message
+                      : 'Could not create draft. Check your LLM provider/API key and backend logs.';
+                  setNotice(msg);
+                }
               }}
             >
               {creatingDraft ? 'Generating…' : 'Create draft'}
@@ -236,7 +249,16 @@ export function RunsPage() {
               <button
                 key={d.id}
                 type="button"
-                onClick={() => setSelectedDraft(d)}
+                onClick={async () => {
+                  setNotice(null);
+                  setSelectedDraft(d);
+                  try {
+                    const full = await fetchDraft(d.id).unwrap();
+                    setSelectedDraft(full);
+                  } catch {
+                    setNotice(`Could not load full preview for draft ${d.id}.`);
+                  }
+                }}
                 style={{
                   textAlign: 'left',
                   padding: '8px 10px',
@@ -247,7 +269,11 @@ export function RunsPage() {
                   fontSize: 12.5,
                 }}
               >
-                <strong>{d.kind === 'email' ? `✉ ${d.subject ?? 'Email draft'}` : `📊 ${d.title ?? 'Presentation'}`}</strong>
+                <strong>
+                  {d.kind === 'email'
+                    ? `✉ ${d.subject ?? d.structure?.subject ?? d.title ?? 'Email draft'}`
+                    : `📊 ${d.title ?? d.structure?.title ?? 'Presentation'}`}
+                </strong>
               </button>
             ))}
           </section>
@@ -262,8 +288,11 @@ export function RunsPage() {
                   {selectedDraft.kind === 'email' && (
                     <Button
                       size="sm"
+                      disabled={!selectedDraft.body && !selectedDraft.structure?.body}
                       onClick={() => {
-                        const text = `${selectedDraft.subject ?? ''}\n\n${selectedDraft.body ?? ''}`.trim();
+                        const subj = selectedDraft.subject ?? selectedDraft.structure?.subject ?? selectedDraft.title ?? '';
+                        const body = selectedDraft.body ?? selectedDraft.structure?.body ?? '';
+                        const text = `${subj}\n\n${body}`.trim();
                         navigator.clipboard?.writeText(text);
                         setNotice('Email draft copied to clipboard.');
                       }}
@@ -271,17 +300,27 @@ export function RunsPage() {
                       Copy draft
                     </Button>
                   )}
-                  <Button size="sm" onClick={() => downloadHtml(selectedDraft)}>Download HTML</Button>
+                  <Button size="sm" disabled={!selectedDraft.html} onClick={() => downloadHtml(selectedDraft)}>
+                    Download HTML
+                  </Button>
                 </div>
               )}
             </div>
             {selectedDraft ? (
-              <iframe
-                title="Sandboxed draft preview"
-                sandbox=""
-                srcDoc={selectedDraft.html}
-                style={{ width: '100%', height: 420, border: '1px solid var(--border)', borderRadius: 8, background: '#fff' }}
-              />
+              selectedDraft.html ? (
+                <iframe
+                  title="Sandboxed draft preview"
+                  sandbox=""
+                  srcDoc={selectedDraft.html}
+                  style={{ width: '100%', height: 420, border: '1px solid var(--border)', borderRadius: 8, background: '#fff' }}
+                />
+              ) : (
+                <ListStateView
+                  kind={loadingDraft ? 'loading' : 'empty'}
+                  title={loadingDraft ? 'Loading draft preview…' : 'Draft HTML unavailable'}
+                  description="Select the draft again to retry loading its HTML."
+                />
+              )
             ) : (
               <ListStateView kind="empty" title="Select or create a draft" description="Generated HTML renders inside a strict sandbox frame." />
             )}
