@@ -26,8 +26,8 @@ export function RunsPage() {
   const { data: meetings = [], isLoading: loadingMeetings } = useListMeetingsQuery();
   const { data: trends } = useGetMeetingTrendsQuery();
   const [analyzeMeeting, { isLoading: analyzing }] = useAnalyzeMeetingMutation();
-  const [resumeRun] = useResumeMeetingRunMutation();
-  const [replayRun] = useReplayMeetingRunMutation();
+  const [resumeRun, { isLoading: resuming }] = useResumeMeetingRunMutation();
+  const [replayRun, { isLoading: replaying }] = useReplayMeetingRunMutation();
   const [triggerCompare, { data: comparison }] = useLazyCompareMeetingRunsQuery();
   const { data: drafts = [] } = useListDraftsQuery();
   const [createDraft, { isLoading: creatingDraft }] = useCreateDraftMutation();
@@ -80,9 +80,13 @@ export function RunsPage() {
                 disabled={analyzing || !transcript.trim()}
                 onClick={async () => {
                   setNotice(null);
-                  await analyzeMeeting({ transcript: transcript.trim() });
-                  setTranscript('');
-                  setNotice('Meeting analyzed and saved.');
+                  try {
+                    await analyzeMeeting({ transcript: transcript.trim() }).unwrap();
+                    setTranscript('');
+                    setNotice('Meeting analyzed and saved.');
+                  } catch {
+                    setNotice('Could not analyze transcript. Check backend logs.');
+                  }
                 }}
               >
                 {analyzing ? 'Analyzing…' : 'Analyze transcript'}
@@ -96,7 +100,7 @@ export function RunsPage() {
               <ListStateView kind="empty" title="No meeting runs yet" description="Analyze a transcript above to create your first run." />
             ) : (
               meetings.map((m) => {
-                const rid = String(m.run_id ?? m.id ?? '');
+                const rid = String(m.run_id ?? m.id ?? m.thread_id ?? '');
                 return (
                   <div key={rid} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
@@ -105,8 +109,36 @@ export function RunsPage() {
                         <Badge tone={m.status === 'completed' ? 'ok' : m.status === 'failed' ? 'err' : 'warn'}>
                           {m.status ?? 'unknown'}
                         </Badge>
-                        <Button size="sm" onClick={() => resumeRun(rid)}>Resume</Button>
-                        <Button size="sm" onClick={() => replayRun({ runId: rid })}>Replay</Button>
+                        <Button
+                          size="sm"
+                          disabled={resuming}
+                          onClick={async () => {
+                            setNotice(null);
+                            try {
+                              await resumeRun(rid).unwrap();
+                              setNotice(`Resumed run ${rid}.`);
+                            } catch {
+                              setNotice(`Could not resume run ${rid}.`);
+                            }
+                          }}
+                        >
+                          {resuming ? 'Resuming…' : 'Resume'}
+                        </Button>
+                        <Button
+                          size="sm"
+                          disabled={replaying}
+                          onClick={async () => {
+                            setNotice(null);
+                            try {
+                              await replayRun({ runId: rid }).unwrap();
+                              setNotice(`Replayed run ${rid} — check Run history and Compare runs.`);
+                            } catch {
+                              setNotice(`Could not replay run ${rid}.`);
+                            }
+                          }}
+                        >
+                          {replaying ? 'Replaying…' : 'Replay'}
+                        </Button>
                       </div>
                     </div>
                     {m.result?.summary && <p style={{ margin: 0, fontSize: 13 }}>{m.result.summary}</p>}
@@ -148,7 +180,7 @@ export function RunsPage() {
             <Select value={leftRun} onChange={(e) => setLeftRun(e.target.value)}>
               <option value="">Select left run…</option>
               {meetings.map((m) => {
-                const rid = String(m.run_id ?? m.id ?? '');
+                const rid = String(m.run_id ?? m.id ?? m.thread_id ?? '');
                 return <option key={rid} value={rid}>{rid}</option>;
               })}
             </Select>
@@ -156,7 +188,7 @@ export function RunsPage() {
             <Select value={rightRun} onChange={(e) => setRightRun(e.target.value)}>
               <option value="">Select right run…</option>
               {meetings.map((m) => {
-                const rid = String(m.run_id ?? m.id ?? '');
+                const rid = String(m.run_id ?? m.id ?? m.thread_id ?? '');
                 return <option key={rid} value={rid}>{rid}</option>;
               })}
             </Select>

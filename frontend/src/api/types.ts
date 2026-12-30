@@ -334,6 +334,7 @@ export interface RagQualityRun {
 export interface MeetingRunRecord {
   run_id?: string;
   id?: string;
+  thread_id?: string;
   status?: string;
   transcript?: string;
   result?: {
