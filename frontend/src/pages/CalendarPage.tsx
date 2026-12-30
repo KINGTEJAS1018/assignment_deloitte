@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   createIdempotencyKey,
   useCreateEventMutation,
+  useDeleteEventMutation,
   useListEventsQuery,
   useUpdateEventMutation,
 } from '../api/lumiApi';
@@ -27,6 +28,7 @@ export function CalendarPage() {
   });
   const [createEvent] = useCreateEventMutation();
   const [updateEvent] = useUpdateEventMutation();
+  const [deleteEvent] = useDeleteEventMutation();
 
   const apiErr = error as FriendlyApiError | undefined;
   const heading = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric' }).format(anchor);
@@ -35,14 +37,14 @@ export function CalendarPage() {
     if (selectedEvent) {
       const res = await updateEvent({
         id: selectedEvent.event_id,
-        expected_version: selectedEvent.version,
+        expected_version: selectedEvent.version ?? 1,
         title: payload.title,
         description: payload.description,
         timezone: payload.timezone,
         start_at: payload.start_at,
         end_at: payload.end_at,
         recurrence: payload.recurrence,
-        edit_scope: payload.edit_scope,
+        edit_scope: payload.edit_scope ?? (selectedEvent.is_recurring ? 'occurrence' : 'series'),
         occurrence_key: selectedEvent.occurrence_key,
       }).unwrap();
       setClashHints(res.clash_hints ?? []);
@@ -155,6 +157,11 @@ export function CalendarPage() {
         event={selectedEvent}
         clashHints={clashHints}
         onSave={handleSave}
+        onDelete={async (eventId) => {
+          await deleteEvent(eventId);
+          setModalOpen(false);
+          setSelectedEvent(null);
+        }}
         onClose={() => setModalOpen(false)}
       />
     </div>

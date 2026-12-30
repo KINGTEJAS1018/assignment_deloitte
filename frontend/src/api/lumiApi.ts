@@ -288,7 +288,7 @@ export const lumiApi = createApi({
         status?: string;
         priority?: number;
         due_at?: string | null;
-        on_conflict?: 'auto_merge' | 'fail' | 'overwrite';
+        on_conflict?: 'auto_merge' | 'raise';
         idempotencyKey?: string;
       }
     >({
@@ -340,7 +340,7 @@ export const lumiApi = createApi({
         title?: string;
         content?: string;
         tags?: string[];
-        on_conflict?: 'auto_merge' | 'fail' | 'overwrite';
+        on_conflict?: 'auto_merge' | 'raise';
         idempotencyKey?: string;
       }
     >({
@@ -415,7 +415,7 @@ export const lumiApi = createApi({
         end_at?: string;
         recurrence?: RecurrenceRule | null;
         exdates?: string[];
-        edit_scope?: 'single' | 'this_and_following' | 'all';
+        edit_scope?: 'occurrence' | 'following' | 'series';
         occurrence_key?: string;
       }
     >({
@@ -424,6 +424,10 @@ export const lumiApi = createApi({
         method: 'PATCH',
         body,
       }),
+      invalidatesTags: ['Events'],
+    }),
+    deleteEvent: builder.mutation<Record<string, unknown>, string>({
+      query: (id) => ({ url: `/api/v1/events/${id}`, method: 'DELETE' }),
       invalidatesTags: ['Events'],
     }),
     parseDatePhrase: builder.mutation<ParsedDateResponse, { text: string; timezone: string }>({
@@ -827,6 +831,7 @@ export const {
   useListEventsQuery,
   useCreateEventMutation,
   useUpdateEventMutation,
+  useDeleteEventMutation,
   useParseDatePhraseMutation,
   useListWorkspacesQuery,
   useAddWorkspaceMutation,

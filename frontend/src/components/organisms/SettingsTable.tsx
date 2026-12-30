@@ -49,7 +49,9 @@ export function SettingsTable({
           </tr>
         </thead>
         <tbody>
-          {Object.keys(settings.values).map((key) => {
+          {[...Object.keys(settings.values)]
+            .sort((a, b) => Number(settings.editable.includes(b)) - Number(settings.editable.includes(a)))
+            .map((key) => {
             const isEditable = settings.editable.includes(key);
             const needsRestart = settings.restart_required.includes(key);
             const err = fieldErrors[key];

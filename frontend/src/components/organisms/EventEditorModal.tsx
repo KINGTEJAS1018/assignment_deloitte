@@ -29,7 +29,7 @@ export interface EventDraftPayload {
   start_at: string;
   end_at: string;
   recurrence: RecurrenceRule | null;
-  edit_scope?: 'single' | 'this_and_following' | 'all';
+  edit_scope?: 'occurrence' | 'following' | 'series';
 }
 
 export function EventEditorModal({
@@ -37,12 +37,14 @@ export function EventEditorModal({
   event,
   clashHints,
   onSave,
+  onDelete,
   onClose,
 }: {
   open: boolean;
   event: CalendarOccurrence | null;
   clashHints: string[];
   onSave: (payload: EventDraftPayload) => void;
+  onDelete?: (eventId: string) => void;
   onClose: () => void;
 }) {
   const userTz = getUserTimeZone();
@@ -57,7 +59,7 @@ export function EventEditorModal({
   const [endLocal, setEndLocal] = useState('');
   const [timezone, setTimezone] = useState(userTz);
   const [freq, setFreq] = useState<'none' | 'daily' | 'weekly' | 'monthly'>('none');
-  const [scope, setScope] = useState<'single' | 'this_and_following' | 'all'>('this_and_following');
+  const [scope, setScope] = useState<'occurrence' | 'following' | 'series'>('occurrence');
   const [titleError, setTitleError] = useState('');
 
   useEffect(() => {
@@ -212,19 +214,19 @@ export function EventEditorModal({
           <div className={styles.scopeBox}>
             <p>Which repeating events should change?</p>
             <label className={styles.scopeOpt}>
-              <input type="radio" checked={scope === 'single'} onChange={() => setScope('single')} />
+              <input type="radio" checked={scope === 'occurrence'} onChange={() => setScope('occurrence')} />
               Only this event
             </label>
             <label className={styles.scopeOpt}>
               <input
                 type="radio"
-                checked={scope === 'this_and_following'}
-                onChange={() => setScope('this_and_following')}
+                checked={scope === 'following'}
+                onChange={() => setScope('following')}
               />
               This and following events
             </label>
             <label className={styles.scopeOpt}>
-              <input type="radio" checked={scope === 'all'} onChange={() => setScope('all')} />
+              <input type="radio" checked={scope === 'series'} onChange={() => setScope('series')} />
               All events
             </label>
           </div>
@@ -237,6 +239,14 @@ export function EventEditorModal({
         )}
 
         <div className={styles.actions}>
+          {event && onDelete && (
+            <Button
+              onClick={() => onDelete(event.event_id)}
+              style={{ marginRight: 'auto', borderColor: 'var(--err-border)', color: 'var(--err-text)' }}
+            >
+              Delete event
+            </Button>
+          )}
           <Button onClick={onClose}>Cancel</Button>
           <Button type="submit" variant="primary">
             Save event

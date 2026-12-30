@@ -61,7 +61,7 @@ export function TasksPage() {
   const total = data?.total ?? items.length;
   const apiErr = error as FriendlyApiError | undefined;
 
-  async function handleSave(values: TaskDraftValues, onConflict: 'fail' | 'overwrite' = 'fail') {
+  async function handleSave(values: TaskDraftValues, onConflict: 'auto_merge' | 'raise' = 'raise', overrideVersion?: number) {
     setSaveStatus('saving');
     if (!pendingKeyRef.current) {
       pendingKeyRef.current = createIdempotencyKey();
@@ -85,7 +85,7 @@ export function TasksPage() {
       } else {
         const res = await updateTask({
           id: selected.id,
-          expected_version: selected.version,
+          expected_version: overrideVersion ?? selected.version,
           title: values.title,
           description: values.description,
           status: values.status,
@@ -102,6 +102,7 @@ export function TasksPage() {
     } catch (err) {
       const f = err as FriendlyApiError;
       if (f?.status === 409 && selected) {
+        pendingKeyRef.current = null;
         const refreshed = await refetch();
         const latest = refreshed.data?.items.find((item) => item.id === selected.id) ?? selected;
         setConflict({ values, server: latest });
@@ -272,12 +273,19 @@ export function TasksPage() {
         yoursText={conflict ? `${conflict.values.title}\n\n${conflict.values.description}` : ''}
         theirsText={conflict ? `${conflict.server.title}\n\n${conflict.server.description}` : ''}
         combinedHint="Choose 'Keep mine' to overwrite with your text, 'Take theirs' to reload, or 'Combine' to auto-merge."
-        onKeepMine={() => conflict && handleSave(conflict.values, 'overwrite')}
+        onKeepMine={() => conflict && handleSave(conflict.values, 'raise', conflict.server.version)}
         onTakeTheirs={() => {
+          if (conflict) setSelected(conflict.server);
           setConflict(null);
           refetch();
         }}
-        onCombine={() => conflict && handleSave(conflict.values, 'overwrite')}
+        onCombine={() => {
+          if (!conflict) return;
+          const theirs = conflict.server.description.trim();
+          const mine = conflict.values.description.trim();
+          const mergedDesc = theirs && mine && theirs !== mine ? `${theirs}\n\n${mine}` : (mine || theirs);
+          handleSave({ ...conflict.values, description: mergedDesc }, 'raise', conflict.server.version);
+        }}
         onCancel={() => setConflict(null)}
       />
     </div>

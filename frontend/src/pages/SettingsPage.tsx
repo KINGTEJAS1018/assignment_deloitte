@@ -5,10 +5,18 @@ import {
   useLazyGetHealthQuery,
   usePatchSystemSettingsMutation,
 } from '../api/lumiApi';
+import type { FriendlyApiError } from '../api/types';
 import { Button } from '../components/atoms';
 import { SettingsSidebar, SettingsTable } from '../components/organisms';
 import { useAppDispatch, useAppSelector } from '../store';
 import { setTheme } from '../store/connectionSlice';
+
+const SETTING_LIMITS: Record<string, { min: number; max: number }> = {
+  rate_limit_per_minute: { min: 1, max: 100000 },
+  max_request_bytes: { min: 512, max: 50000000 },
+  max_concurrent_jobs: { min: 1, max: 64 },
+  max_upload_bytes: { min: 1024, max: 500000000 },
+};
 
 export function SettingsPage() {
   const dispatch = useAppDispatch();
@@ -39,14 +47,19 @@ export function SettingsPage() {
     const payload: Record<string, string | number | boolean> = {};
 
     for (const key of settings.editable) {
-      const raw = draft[key] ?? '';
+      const raw = (draft[key] ?? '').trim();
       const original = settings.values[key];
       if (raw === String(original)) continue;
 
       if (typeof original === 'number') {
         const num = Number(raw);
-        if (!Number.isFinite(num) || num <= 0) {
-          errors[key] = 'Enter a valid positive number.';
+        const limits = SETTING_LIMITS[key];
+        if (!raw || !Number.isInteger(num) || num <= 0) {
+          errors[key] = 'Enter a whole positive number.';
+          continue;
+        }
+        if (limits && (num < limits.min || num > limits.max)) {
+          errors[key] = `Enter a whole number between ${limits.min} and ${limits.max}.`;
           continue;
         }
         payload[key] = num;
@@ -71,8 +84,9 @@ export function SettingsPage() {
     try {
       await patchSettings(payload).unwrap();
       setSaveMessage('Changes saved for this running backend session.');
-    } catch {
-      setSaveMessage('Could not save changes. Check the values and try again.');
+    } catch (err) {
+      const f = err as FriendlyApiError;
+      setSaveMessage(f?.message || 'Could not save changes. Check the values and try again.');
     }
   }
 

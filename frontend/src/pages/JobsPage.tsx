@@ -17,6 +17,7 @@ import { getUserTimeZone } from '../utils/dateTime';
 export function JobsPage() {
   const conn = useAppSelector((s) => s.connection);
   const [statusFilter, setStatusFilter] = useState<string>('');
+  const { data: allJobs = [] } = useListJobsQuery(undefined);
   const { data: jobs = [], isLoading, isError, error, refetch } = useListJobsQuery(statusFilter || undefined);
   const [cancelJob] = useCancelJobMutation();
   const { data: schedules = [] } = useListSchedulesQuery();
@@ -42,10 +43,10 @@ export function JobsPage() {
   const uploadIdRef = useRef<string | null>(null);
   const offsetRef = useRef<number>(0);
 
-  const runningCount = jobs.filter((j) => j.status === 'running').length;
-  const waitingCount = jobs.filter((j) => j.status === 'pending' || j.status === 'waiting').length;
-  const failedCount = jobs.filter((j) => j.status === 'failed' || j.status === 'dead_letter').length;
-  const doneCount = jobs.filter((j) => j.status === 'completed' || j.status === 'finished').length;
+  const runningCount = allJobs.filter((j) => j.status === 'running').length;
+  const waitingCount = allJobs.filter((j) => j.status === 'pending' || j.status === 'waiting').length;
+  const failedCount = allJobs.filter((j) => j.status === 'failed' || j.status === 'dead_letter').length;
+  const doneCount = allJobs.filter((j) => j.status === 'completed' || j.status === 'finished').length;
   const apiErr = error as FriendlyApiError | undefined;
 
   async function pumpUpload() {
@@ -255,7 +256,13 @@ export function JobsPage() {
           </div>
           {schedules.map((s) => (
             <div key={s.id} style={{ padding: '8px 10px', border: '1px solid var(--border)', borderRadius: 6, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
-              <span><strong>{s.name}</strong> ({s.freq}){!s.is_active ? ' · paused' : ''}</span>
+              <div>
+                <span><strong>{s.name}</strong> ({s.freq}){!s.is_active ? ' · paused' : ''}</span>
+                <div style={{ fontSize: 11, color: 'var(--text-3)' }}>
+                  Next: {new Date(s.next_run_at).toLocaleString()}
+                  {s.last_run_at ? ` · Last: ${new Date(s.last_run_at).toLocaleString()}` : ''}
+                </div>
+              </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Badge tone="neutral">{s.missed_policy}</Badge>
                 <Button

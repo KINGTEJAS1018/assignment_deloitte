@@ -82,6 +82,12 @@ class CalendarService:
     async def get(self, event_id: str) -> dict[str, Any]:
         return await self._repo.get_event(event_id)
 
+    async def delete(self, event_id: str, *, changed_by: str = "api") -> dict[str, Any]:
+        deleted = await self._repo.soft_delete_event(event_id, changed_by=changed_by)
+        if self._hooks:
+            await self._hooks.emit("event.deleted", {"id": event_id})
+        return deleted
+
     async def update(
         self,
         event_id: str,
@@ -231,8 +237,10 @@ class CalendarService:
                             "timezone": ev["timezone"],
                             "start_at": local_start.isoformat(),
                             "end_at": local_end.isoformat(),
+                            "version": ev["version"],
                             "is_recurring": False,
                             "is_override": False,
+                            "recurrence": None,
                         }
                     )
                 continue
@@ -275,8 +283,10 @@ class CalendarService:
                                 "timezone": ev["timezone"],
                                 "start_at": ov_start.isoformat(),
                                 "end_at": ov_end.isoformat(),
+                                "version": ev["version"],
                                 "is_recurring": True,
                                 "is_override": True,
+                                "recurrence": rec,
                             }
                         )
                     else:
@@ -289,8 +299,10 @@ class CalendarService:
                                 "timezone": ev["timezone"],
                                 "start_at": occ_start.isoformat(),
                                 "end_at": occ_end.isoformat(),
+                                "version": ev["version"],
                                 "is_recurring": True,
                                 "is_override": False,
+                                "recurrence": rec,
                             }
                         )
                 count += 1

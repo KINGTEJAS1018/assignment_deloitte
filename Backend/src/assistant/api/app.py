@@ -588,6 +588,10 @@ def create_app(
             "clash_hints": clashes,
         }
 
+    @app.delete("/api/v1/events/{event_id}", tags=["4. Calendar"], summary="Soft-delete calendar event", dependencies=[Depends(_require_auth)])
+    async def delete_event(event_id: str) -> dict[str, Any]:
+        return await cal_svc.delete(event_id, changed_by="api")
+
     # ------------------------------------------------------------------
     # 5. Workspace Files
     # ------------------------------------------------------------------

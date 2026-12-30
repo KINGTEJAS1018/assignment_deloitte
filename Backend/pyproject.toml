@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Local-first assistant project"
 requires-python = ">=3.12"
 dependencies = [
-    "SQLAlchemy>=2.0,<3.0",
+    "SQLAlchemy[asyncio]>=2.0,<3.0",
     "aiosqlite>=0.20,<1.0",
     "alembic>=1.13,<2.0",
     "fastapi>=0.115,<1.0",

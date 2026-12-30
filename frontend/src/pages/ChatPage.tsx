@@ -316,9 +316,18 @@ export function ChatPage() {
                     {msg.status === 'stopped' && (
                       <div style={{ marginTop: 8, display: 'flex', gap: 8, alignItems: 'center' }}>
                         <Badge tone="warn">Stopped by you</Badge>
-                        {msg.streamId && (
-                          <Button size="sm" onClick={() => handleResume(msg)}>Continue</Button>
-                        )}
+                        <Button
+                          size="sm"
+                          onClick={() =>
+                            handleSend(
+                              msg.text
+                                ? `Continue from: ${msg.text.slice(-120)}`
+                                : messages[messages.indexOf(msg) - 1]?.text
+                            )
+                          }
+                        >
+                          Continue
+                        </Button>
                       </div>
                     )}
 

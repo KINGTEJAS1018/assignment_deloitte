@@ -86,7 +86,7 @@ export function NotesPage() {
     setTagsInput((selected?.tags ?? []).join(', '));
   }, [selected]);
 
-  async function handleSave(onConflict: 'auto_merge' | 'fail' | 'overwrite' = 'auto_merge') {
+  async function handleSave(onConflict: 'auto_merge' | 'raise' = 'raise', overrideVersion?: number) {
     if (!title.trim()) {
       setSaveStatus('error');
       return;
@@ -115,7 +115,7 @@ export function NotesPage() {
       } else {
         const res = await updateNote({
           id: selected.id,
-          expected_version: selected.version,
+          expected_version: overrideVersion ?? selected.version,
           title: title.trim(),
           content,
           tags,
@@ -125,11 +125,13 @@ export function NotesPage() {
         pendingKeyRef.current = null;
         setSelected(res.record);
         setConflictOpen(false);
+        setConflictServer(null);
         setSaveStatus('saved');
       }
     } catch (err) {
       const f = err as FriendlyApiError;
       if (f?.status === 409 && selected) {
+        pendingKeyRef.current = null;
         const refreshed = await refetch();
         const latest = refreshed.data?.items.find((item) => item.id === selected.id) ?? selected;
         setConflictServer(latest);
@@ -298,7 +300,7 @@ export function NotesPage() {
                   Restore note
                 </Button>
               ) : (
-                <Button size="sm" variant="primary" onClick={() => handleSave('auto_merge')}>
+                <Button size="sm" variant="primary" onClick={() => handleSave('raise')}>
                   Save
                 </Button>
               )}
@@ -335,13 +337,38 @@ export function NotesPage() {
         serverVersion={conflictServer?.version ?? ((selected?.version ?? 1) + 1)}
         yoursText={content}
         theirsText={conflictServer?.content ?? selected?.content ?? ''}
-        onKeepMine={() => handleSave('overwrite')}
+        combinedHint="Choose 'Keep mine' to save your version, 'Take theirs' to load the saved version, or 'Combine' to append both cleanly without conflict markers."
+        onKeepMine={() => handleSave('raise', conflictServer?.version ?? selected?.version)}
         onTakeTheirs={() => {
+          if (conflictServer) {
+            setSelected(conflictServer);
+            setTitle(conflictServer.title);
+            setContent(conflictServer.content);
+            setTagsInput((conflictServer.tags ?? []).join(', '));
+          }
           setConflictOpen(false);
           setConflictServer(null);
           refetch();
         }}
-        onCombine={() => handleSave('auto_merge')}
+        onCombine={async () => {
+          const theirs = (conflictServer?.content ?? '').trim();
+          const mine = content.trim();
+          const merged = theirs && mine && theirs !== mine ? `${theirs}\n\n${mine}` : (mine || theirs);
+          setContent(merged);
+          if (!selected) return;
+          const res = await updateNote({
+            id: selected.id,
+            expected_version: conflictServer?.version ?? selected.version,
+            title: title.trim() || selected.title,
+            content: merged,
+            tags: tagsInput.split(',').map((t) => t.trim()).filter(Boolean),
+            on_conflict: 'raise',
+          }).unwrap();
+          setSelected(res.record);
+          setConflictOpen(false);
+          setConflictServer(null);
+          setSaveStatus('saved');
+        }}
         onCancel={() => {
           setConflictOpen(false);
           setConflictServer(null);

@@ -929,6 +929,28 @@ class AssistantRepository:
             await sess.commit()
             return MergeOutcome(record=snap, had_conflict=had_conflict, conflicted_fields=conflicts)
 
+    @guarded("event:delete")
+    async def soft_delete_event(self, event_id: str, *, changed_by: str = "system") -> dict[str, Any]:
+        async with self._sessions() as sess:
+            row = (await sess.execute(select(EventRow).where(EventRow.id == event_id))).scalar_one_or_none()
+            if row is None:
+                raise NotFoundError("event", event_id)
+            row.deleted_at = utc_now()
+            row.updated_at = row.deleted_at
+            row.version += 1
+            snap = self._event_dict(row)
+            await self._add_history(
+                sess,
+                entity_type="event",
+                entity_id=event_id,
+                version=row.version,
+                operation="soft_delete",
+                snapshot=snap,
+                changed_by=changed_by,
+            )
+            await sess.commit()
+            return snap
+
     # ------------------------------------------------------------------
     # Conversations, Messages (CASCADE), Workflows & Memory Facts
     # ------------------------------------------------------------------
