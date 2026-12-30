@@ -311,17 +311,33 @@ export function DocumentsPage() {
             <h3 style={{ margin: 0, fontSize: 14 }}>Last run</h3>
             {lastIndex ? (
               <>
-                <div style={{ fontSize: 12.5 }}>Changed (re-indexed): <strong>{lastIndex.indexed ?? 0}</strong></div>
-                <div style={{ fontSize: 12.5 }}>Unchanged (skipped): <strong>{lastIndex.unchanged ?? 0}</strong></div>
-                <div style={{ fontSize: 12.5 }}>Removed: <strong>{lastIndex.removed ?? 0}</strong></div>
                 <div style={{ fontSize: 12.5 }}>
-                  Could not read: <strong>{lastIndex.failed?.length ?? 0}</strong>
+                  Changed (re-indexed): <strong>{lastIndex.indexed_files ?? lastIndex.indexed ?? 0}</strong>
                 </div>
-                {(lastIndex.failed ?? []).map((f, i) => (
-                  <div key={i} style={{ fontSize: 11.5, color: 'var(--err-text)' }}>
-                    {f.path ?? f.file}: {f.error ?? f.reason}
-                  </div>
-                ))}
+                <div style={{ fontSize: 12.5 }}>
+                  Unchanged (skipped): <strong>{lastIndex.skipped_unchanged ?? lastIndex.unchanged ?? 0}</strong>
+                </div>
+                <div style={{ fontSize: 12.5 }}>
+                  Removed: <strong>{lastIndex.removed_files ?? lastIndex.removed ?? 0}</strong>
+                </div>
+                <div style={{ fontSize: 12.5 }}>
+                  Chunks written: <strong>{lastIndex.chunks_written ?? 0}</strong>
+                </div>
+                <div style={{ fontSize: 12.5 }}>
+                  Could not read:{' '}
+                  <strong>
+                    {lastIndex.failed_files ??
+                      lastIndex.failed?.length ??
+                      (lastIndex.files ?? []).filter((f) => f.status === 'failed').length}
+                  </strong>
+                </div>
+                {(lastIndex.files ?? [])
+                  .filter((f) => f.status === 'failed')
+                  .map((f, i) => (
+                    <div key={i} style={{ fontSize: 11.5, color: 'var(--err-text)' }}>
+                      {f.path}: {f.error}
+                    </div>
+                  ))}
               </>
             ) : (
               <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-3)' }}>Run an index to see counts and failures.</p>

@@ -268,6 +268,11 @@ export interface RagIndexResponse {
   indexed?: number;
   unchanged?: number;
   removed?: number;
+  indexed_files?: number;
+  skipped_unchanged?: number;
+  removed_files?: number;
+  chunks_written?: number;
+  failed_files?: number;
   failed?: Array<{ path?: string; file?: string; error?: string; reason?: string }>;
   files?: Array<{ path: string; status: string; error?: string }>;
   [key: string]: unknown;
