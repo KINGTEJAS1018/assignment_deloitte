@@ -13,13 +13,46 @@ import type { FriendlyApiError, RagAskResponse, RagIndexResponse, RagQualityRun 
 import { Badge, Button, Input, Textarea } from '../components/atoms';
 import { AlertBox, FilterChips, ListStateView } from '../components/molecules';
 
-/** Safely highlights matching terms inside a passage using React elements (no HTML injection). */
-function highlightPassage(text: string, terms: string[]): ReactNode {
-  const cleanTerms = terms.map((t) => t.trim()).filter((t) => t.length >= 2);
-  if (cleanTerms.length === 0) return text;
+/** Safely highlights matching terms or offset spans inside a passage using React elements (no HTML injection). */
+function highlightPassage(text: string, terms: unknown[]): ReactNode {
+  const safeText = typeof text === 'string' ? text : String(text ?? '');
+  if (!Array.isArray(terms) || terms.length === 0) return safeText;
+
+  // Backend may return character-offset span objects ({start, end}) instead of string terms.
+  const spans = terms
+    .filter((t): t is { start: number; end: number } =>
+      Boolean(t && typeof t === 'object' && typeof (t as { start?: unknown }).start === 'number' && typeof (t as { end?: unknown }).end === 'number')
+    )
+    .sort((a, b) => a.start - b.start);
+
+  if (spans.length > 0) {
+    const out: ReactNode[] = [];
+    let cursor = 0;
+    spans.forEach((sp, idx) => {
+      const s = Math.max(cursor, Math.min(safeText.length, sp.start));
+      const e = Math.max(s, Math.min(safeText.length, sp.end));
+      if (s > cursor) out.push(safeText.slice(cursor, s));
+      if (e > s) {
+        out.push(
+          <mark key={`sp-${idx}`} style={{ background: 'var(--warn-bg)', color: 'inherit', padding: '0 2px', borderRadius: 2 }}>
+            {safeText.slice(s, e)}
+          </mark>
+        );
+      }
+      cursor = e;
+    });
+    if (cursor < safeText.length) out.push(safeText.slice(cursor));
+    return out;
+  }
+
+  const cleanTerms = terms
+    .filter((t): t is string => typeof t === 'string')
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2);
+  if (cleanTerms.length === 0) return safeText;
   const escaped = cleanTerms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   const re = new RegExp(`(${escaped.join('|')})`, 'gi');
-  const parts = text.split(re);
+  const parts = safeText.split(re);
   return parts.map((part, idx) =>
     cleanTerms.some((t) => t.toLowerCase() === part.toLowerCase()) ? (
       <mark key={idx} style={{ background: 'var(--warn-bg)', color: 'inherit', padding: '0 2px', borderRadius: 2 }}>
@@ -308,15 +341,15 @@ export function DocumentsPage() {
             ) : (
               contradictions.map((c, idx) => (
                 <div key={idx} style={{ border: '1px solid var(--warn-border)', background: 'var(--warn-bg)', borderRadius: 8, padding: 12 }}>
-                  <strong style={{ fontSize: 13 }}>{c.topic ?? c.summary ?? 'Document disagreement'}</strong>
+                  <strong style={{ fontSize: 13 }}>{String(c.topic ?? c.summary ?? c.reason ?? 'Document disagreement')}</strong>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 8 }}>
                     <div style={{ padding: 8, background: 'var(--bg-surface)', borderRadius: 6, fontSize: 12 }}>
-                      <strong>{c.left_source ?? 'Source A'}</strong>
-                      <p style={{ margin: '4px 0 0' }}>{c.left_text ?? ''}</p>
+                      <strong>{String(c.file_a ?? c.left_source ?? 'Source A')}</strong>
+                      <p style={{ margin: '4px 0 0' }}>{String(c.left_text ?? c.reason ?? '')}</p>
                     </div>
                     <div style={{ padding: 8, background: 'var(--bg-surface)', borderRadius: 6, fontSize: 12 }}>
-                      <strong>{c.right_source ?? 'Source B'}</strong>
-                      <p style={{ margin: '4px 0 0' }}>{c.right_text ?? ''}</p>
+                      <strong>{String(c.file_b ?? c.right_source ?? 'Source B')}</strong>
+                      <p style={{ margin: '4px 0 0' }}>{String(c.right_text ?? c.reason ?? '')}</p>
                     </div>
                   </div>
                 </div>
