@@ -554,14 +554,14 @@ export const lumiApi = createApi({
 
     // M6: Knowledge, Indexing, Cited Answers & Quality
     indexRagFolder: builder.mutation<RagIndexResponse, { folder: string; repair?: boolean }>({
-      query: (body) => ({ url: '/api/v1/rag/index', method: 'POST', body }),
+      query: (body) => ({ url: '/api/v1/rag/index', method: 'POST', body, timeoutMs: 120000 }),
     }),
     enqueueRagIndexJob: builder.mutation<Record<string, unknown>, { folder: string; repair?: boolean }>({
       query: (body) => ({ url: '/api/v1/rag/index/jobs', method: 'POST', body }),
       invalidatesTags: ['Jobs'],
     }),
     askRag: builder.mutation<RagAskResponse, { question: string; top_k?: number }>({
-      query: (body) => ({ url: '/api/v1/rag/ask', method: 'POST', body }),
+      query: (body) => ({ url: '/api/v1/rag/ask', method: 'POST', body, timeoutMs: 60000 }),
     }),
     getRagQuality: builder.query<{ cases: RagQualityCase[] }, void>({
       query: () => ({ url: '/api/v1/rag/quality' }),
@@ -572,7 +572,7 @@ export const lumiApi = createApi({
       invalidatesTags: ['RagQuality'],
     }),
     runRagQuality: builder.mutation<RagQualityRun, number | undefined>({
-      query: (topK = 4) => ({ url: `/api/v1/rag/quality/run?top_k=${topK}`, method: 'POST' }),
+      query: (topK = 4) => ({ url: `/api/v1/rag/quality/run?top_k=${topK}`, method: 'POST', timeoutMs: 60000 }),
       invalidatesTags: ['RagQuality'],
     }),
     listRagQualityRuns: builder.query<{ runs?: RagQualityRun[]; items?: RagQualityRun[] } | RagQualityRun[], void>({

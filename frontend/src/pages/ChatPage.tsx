@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   resumeAssistantStream,
@@ -78,13 +78,40 @@ function actionLinkFor(card: AssistantActionCard): string {
   return '/chat';
 }
 
+const CHAT_STORAGE_KEY = 'lumi_chat_state';
+
+function loadStoredChat(): { messages: ChatMessage[]; conversationId: string | null } {
+  try {
+    const raw = window.sessionStorage.getItem(CHAT_STORAGE_KEY);
+    if (!raw) return { messages: [], conversationId: null };
+    const parsed = JSON.parse(raw) as { messages?: ChatMessage[]; conversationId?: string | null };
+    return {
+      messages: Array.isArray(parsed.messages) ? parsed.messages : [],
+      conversationId: parsed.conversationId ?? null,
+    };
+  } catch {
+    return { messages: [], conversationId: null };
+  }
+}
+
 export function ChatPage() {
   const conn = useAppSelector((s) => s.connection);
   const [assistant, setAssistant] = useState<AssistantName>('general');
   const [input, setInput] = useState('');
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>(() => loadStoredChat().messages);
+  const [conversationId, setConversationId] = useState<string | null>(() => loadStoredChat().conversationId);
   const [isStreaming, setIsStreaming] = useState(false);
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(
+        CHAT_STORAGE_KEY,
+        JSON.stringify({ messages, conversationId })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [messages, conversationId]);
 
   const abortRef = useRef<AbortController | null>(null);
   const activeStreamIdRef = useRef<string>('');

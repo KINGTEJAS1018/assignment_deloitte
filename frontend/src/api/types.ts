@@ -275,8 +275,10 @@ export interface RagIndexResponse {
 
 export interface RagSourcePassage {
   chunk_id?: string;
+  passage_id?: string;
   id?: string;
-  file_path: string;
+  file_path?: string;
+  path?: string;
   file_hash?: string;
   content: string;
   score?: number;

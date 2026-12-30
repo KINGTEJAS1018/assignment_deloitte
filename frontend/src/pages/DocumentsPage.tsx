@@ -195,7 +195,7 @@ export function DocumentsPage() {
             </div>
             {(askResult?.sources ?? []).map((src, i) => (
               <div
-                key={src.chunk_id ?? src.id ?? i}
+                key={src.passage_id ?? src.chunk_id ?? src.id ?? i}
                 style={{
                   padding: '10px 12px',
                   borderRadius: 8,
@@ -209,7 +209,7 @@ export function DocumentsPage() {
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                   <strong style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5, overflowWrap: 'anywhere' }}>
-                    [{i + 1}] {src.file_path}
+                    [{i + 1}] {src.path ?? src.file_path ?? 'Source'}
                   </strong>
                   {typeof src.score === 'number' && <Badge tone="ok">{src.score.toFixed(2)}</Badge>}
                 </div>
